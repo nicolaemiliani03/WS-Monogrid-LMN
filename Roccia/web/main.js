@@ -1,37 +1,36 @@
-// Roccia viva — crescita procedurale di frammenti rocciosi (Three.js WebGPU + TSL)
+// Roccia viva — la roccia nasce dove ti muovi (Three.js WebGPU + TSL)
 //
-// Sistema ripreso dalla reference (ammasso che si espande):
-//  1. FRONTI di crescita: semi sulla superficie, il cui raggio avanza nel tempo;
-//     gli elementi nascono soprattutto lungo il bordo del fronte (e piu' di rado dentro).
-//  2. NASCITA SFALSATA: ogni frammento ha il suo istante di nascita e cresce con ease-out,
-//     emergendo dalla superficie lungo la normale.
-//  3. GRAPPOLI MULTI-SCALA: un frammento grande puo' generare "figli" piu' piccoli intorno.
-//  4. RINNOVO CONTINUO: i frammenti vivono 60-100 s e poi si ritirano; nuovi semi nascono
-//     altrove, quindi la roccia non e' mai identica a se stessa.
-// Tutta l'animazione di crescita avviene sulla GPU (vertex stage, TSL): la CPU
-// scrive solo matrice/nascita di un'istanza nuova quando nasce.
+// Input: il trackpad/mouse (poi i landmark MediaPipe) e' un "pennello" che scorre sulla roccia.
+//  - muoversi = generare: piu' ti muovi veloce, piu' roccia nasce lungo il percorso;
+//  - i frammenti non appaiono tutti insieme: nascono sfalsati dietro il pennello e crescono
+//    emergendo dalla superficie (animazione di crescita calcolata sulla GPU);
+//  - ripassare nello stesso punto accumula strati: la roccia si espande verso l'esterno;
+//  - fermi = si ferma. Dopo qualche decina di secondi i frammenti si ritirano e la roccia
+//    torna pulita, pronta per la prossima persona.
+// Forma: lastre/schegge angolari a facce piane (come la pietra di riferimento), pietra
+// porosa e granulosa dalle foto.
 
 import * as THREE from 'three/webgpu';
-import { Fn, float, vec3, attribute, uniform, clamp, pow, mix, texture, triplanarTexture,
-         positionLocal, positionWorld, normalWorld, smoothstep, max } from 'three/tsl';
+import { float, vec3, attribute, uniform, clamp, pow, mix, texture, triplanarTexture,
+         positionLocal, positionWorld, normalWorld, smoothstep, dot } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
-  MAX: 9000,            // istanze massime
-  baseRate: 26,         // frammenti/secondo generati dai fronti autonomi
-  attractorRate: 110,   // frammenti/secondo vicino a puntatore / persone
-  seeds: 3,             // fronti autonomi contemporanei
-  seedSpeed: [0.045, 0.08],  // m/s
-  seedLife: [28, 48],       // s
-  band: 0.11,           // spessore del bordo del fronte (m)
-  attractorRadius: 0.26,
-  growTime: [1.6, 4.0], // durata crescita di un frammento (s)
-  life: [60, 100],      // vita di un frammento (s)
-  shrink: 4.0,          // durata ritiro (s)
-  size: [0.02, 0.15],   // dimensioni (m)
-  clusterChance: 0.45,
+  MAX: 9000,              // istanze totali (divise fra le varianti di forma)
+  perMeter: 520,          // frammenti generati per metro di movimento
+  stillRate: 14,          // frammenti/s anche da fermi (il pennello "respira")
+  brushRadius: 0.13,      // raggio del pennello sulla roccia (m)
+  delay: [0.0, 1.1],      // nascita sfalsata dietro al pennello (s)
+  growTime: [1.2, 3.2],   // durata di crescita di un frammento (s)
+  life: [35, 70],         // vita (s)
+  shrink: 4.0,            // ritiro (s)
+  size: [0.022, 0.13],    // dimensioni (m)
+  clusterChance: 0.4,
+  layerStep: 0.035,       // spessore di ogni strato accumulato (m)
+  maxLayers: 4,
 };
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (r) => rnd(r[0], r[1]);
@@ -49,14 +48,14 @@ const backend = renderer.backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2 (fallback
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.1, 50);
-camera.position.set(3.6, 1.7, 4.2);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-controls.autoRotate = true;
-controls.autoRotateSpeed = 0.5;
+controls.enableZoom = false;
+controls.autoRotate = false;
+controls.mouseButtons = { LEFT: null, MIDDLE: null, RIGHT: THREE.MOUSE.ROTATE };   // il movimento libero e' il pennello
 
-scene.add(new THREE.HemisphereLight(0xf2f4f5, 0x8a8478, 1.1));
-const sun = new THREE.DirectionalLight(0xfff1dc, 3.2);
+scene.add(new THREE.HemisphereLight(0xf2f4f5, 0x8a8478, 1.15));
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.3);
 sun.position.set(3, 5, 2.5);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -64,10 +63,12 @@ Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2.5, bottom: -2, nea
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.02;
 scene.add(sun);
+// alone caldo che segue il pennello: segnala la "presenza"
+const halo = new THREE.PointLight(0xffd9a0, 0, 1.4, 2);
+scene.add(halo);
 
 // ------------------------------------------------------------------ texture pietra
-const loader = new THREE.TextureLoader();
-const stoneTex = loader.load('./assets/stone3210.jpg');
+const stoneTex = new THREE.TextureLoader().load('./assets/stone3210.jpg');
 stoneTex.wrapS = stoneTex.wrapT = THREE.RepeatWrapping;
 stoneTex.colorSpace = THREE.SRGBColorSpace;
 stoneTex.anisotropy = 8;
@@ -77,15 +78,11 @@ const gltf = await new GLTFLoader().loadAsync('./assets/rock.glb');
 let rockMesh;
 gltf.scene.updateMatrixWorld(true);
 gltf.scene.traverse((o) => { if (o.isMesh && !rockMesh) rockMesh = o; });
-// riposiziona: base a y=0 centrata
 const box = new THREE.Box3().setFromObject(rockMesh);
 const center = box.getCenter(new THREE.Vector3());
-const offset = new THREE.Vector3(-center.x, -box.min.y, -center.z);
-rockMesh.removeFromParent();
-rockMesh.matrixAutoUpdate = true;
 const rockGeo = rockMesh.geometry.clone();
 rockGeo.applyMatrix4(rockMesh.matrixWorld);
-rockGeo.translate(offset.x, offset.y, offset.z);
+rockGeo.translate(-center.x, -box.min.y, -center.z);
 rockGeo.computeVertexNormals();
 
 const triScale = float(0.9);
@@ -95,280 +92,301 @@ const rock = new THREE.Mesh(rockGeo, rockMat);
 rock.castShadow = rock.receiveShadow = true;
 scene.add(rock);
 rockGeo.computeBoundingBox();
-const rbox = rockGeo.boundingBox;
-controls.target.set(0, (rbox.max.y) * 0.5, 0);
-camera.position.set(3.6, rbox.max.y * 0.55 + 0.4, 4.2);
+const topY = rockGeo.boundingBox.max.y;
+controls.target.set(0, topY * 0.5, 0);
+camera.position.set(3.4, topY * 0.55 + 0.35, 4.0);
 
-// ------------------------------------------------------------------ campionamento superficie
+// ------------------------------------------------------------------ campioni di superficie + griglia spaziale
 function buildSurfaceSamples(geo, count) {
   const pos = geo.attributes.position, idx = geo.index;
   const triCount = (idx ? idx.count : pos.count) / 3;
   const get = (i) => idx ? idx.getX(i) : i;
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), n = new THREE.Vector3();
   const cum = new Float32Array(triCount);
   let total = 0;
-  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
   for (let t = 0; t < triCount; t++) {
     a.fromBufferAttribute(pos, get(t * 3)); b.fromBufferAttribute(pos, get(t * 3 + 1)); c.fromBufferAttribute(pos, get(t * 3 + 2));
-    e1.subVectors(b, a); e2.subVectors(c, a);
-    total += e1.cross(e2).length() * 0.5;
+    total += e1.subVectors(b, a).cross(e2.subVectors(c, a)).length() * 0.5;
     cum[t] = total;
   }
   const P3 = new Float32Array(count * 3), N3 = new Float32Array(count * 3);
-  const n = new THREE.Vector3();
   for (let s = 0; s < count; s++) {
     const r = Math.random() * total;
     let lo = 0, hi = triCount - 1;
     while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < r) lo = m + 1; else hi = m; }
-    const i0 = get(lo * 3), i1 = get(lo * 3 + 1), i2 = get(lo * 3 + 2);
-    a.fromBufferAttribute(pos, i0); b.fromBufferAttribute(pos, i1); c.fromBufferAttribute(pos, i2);
+    a.fromBufferAttribute(pos, get(lo * 3)); b.fromBufferAttribute(pos, get(lo * 3 + 1)); c.fromBufferAttribute(pos, get(lo * 3 + 2));
     let u = Math.random(), v = Math.random();
     if (u + v > 1) { u = 1 - u; v = 1 - v; }
     const w = 1 - u - v;
-    P3[s * 3] = a.x * w + b.x * u + c.x * v;
-    P3[s * 3 + 1] = a.y * w + b.y * u + c.y * v;
-    P3[s * 3 + 2] = a.z * w + b.z * u + c.z * v;
-    e1.subVectors(b, a); e2.subVectors(c, a); n.crossVectors(e1, e2).normalize();
+    P3[s * 3] = a.x * w + b.x * u + c.x * v; P3[s * 3 + 1] = a.y * w + b.y * u + c.y * v; P3[s * 3 + 2] = a.z * w + b.z * u + c.z * v;
+    n.crossVectors(e1.subVectors(b, a), e2.subVectors(c, a)).normalize();
     N3[s * 3] = n.x; N3[s * 3 + 1] = n.y; N3[s * 3 + 2] = n.z;
   }
-  return { P3, N3, count, area: total };
+  return { P3, N3, count };
 }
 const surf = buildSurfaceSamples(rockGeo, 90000);
-
-// ------------------------------------------------------------------ geometria frammento
-// icosaedro deformato, base piatta, sfaccettato: pietra scheggiata, niente punte da cristallo
-function makeChunkGeometry() {
-  let g = new THREE.IcosahedronGeometry(1, 2);
-  const p = g.attributes.position, v = new THREE.Vector3();
-  const h = (x, y, z) => { const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453; return s - Math.floor(s); };
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    const d = v.clone().normalize();
-    const r = 0.72 + 0.4 * h(Math.round(d.x * 3), Math.round(d.y * 3), Math.round(d.z * 3));
-    v.copy(d).multiplyScalar(r);
-    v.x *= 1.15; v.z *= 0.95;
-    if (v.y < -0.35) v.y = -0.35;            // base piatta, poggia sulla roccia
-    p.setXYZ(i, v.x, v.y, v.z);
+const CELL = 0.1;
+const ck = (x, y, z) => (Math.floor(x / CELL) + 64) + (Math.floor(y / CELL) + 64) * 128 + (Math.floor(z / CELL) + 64) * 16384;
+const grid = new Map();
+for (let i = 0; i < surf.count; i++) {
+  const k = ck(surf.P3[i * 3], surf.P3[i * 3 + 1], surf.P3[i * 3 + 2]);
+  (grid.get(k) ?? grid.set(k, []).get(k)).push(i);
+}
+// campione casuale vicino a un punto, con peso gaussiano (restituisce -1 se fuori)
+function sampleNear(x, y, z, R) {
+  const cells = [];
+  const r = Math.ceil(R / CELL);
+  const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL), cz = Math.floor(z / CELL);
+  for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) {
+    const l = grid.get((cx + dx + 64) + (cy + dy + 64) * 128 + (cz + dz + 64) * 16384);
+    if (l) cells.push(l);
   }
-  g = g.toNonIndexed();
+  if (!cells.length) return -1;
+  for (let t = 0; t < 14; t++) {
+    const l = cells[(Math.random() * cells.length) | 0];
+    const i = l[(Math.random() * l.length) | 0];
+    const d = Math.hypot(surf.P3[i * 3] - x, surf.P3[i * 3 + 1] - y, surf.P3[i * 3 + 2] - z);
+    const e = d / R;
+    if (e < 1.6 && Math.random() < Math.exp(-e * e * 2)) return i;
+  }
+  return -1;
+}
+// strati accumulati per cella: ripassare = piu' spessore
+const layerGrid = new Map();
+const LC = 0.07;
+const lk = (x, y, z) => Math.floor(x / LC) + ',' + Math.floor(y / LC) + ',' + Math.floor(z / LC);
+
+// ------------------------------------------------------------------ forme: schegge angolari a facce piane
+// involucro convesso di punti casuali in una lastra: facce piane, spigoli vivi (come pietra.jpg)
+function makeShard(seed) {
+  let s = seed * 9301 + 49297;
+  const R = () => { s = (s * 9301 + 49297) % 233280; return s / 233280; };
+  const pts = [];
+  const nPts = 9 + ((R() * 5) | 0);
+  const flat = 0.35 + R() * 0.35;          // spessore relativo della lastra
+  for (let i = 0; i < nPts; i++) {
+    const a = R() * Math.PI * 2, r = 0.55 + R() * 0.55;
+    pts.push(new THREE.Vector3(Math.cos(a) * r * (1.1 + R() * 0.4), (R() - 0.35) * flat * 1.6, Math.sin(a) * r * (0.8 + R() * 0.3)));
+  }
+  for (let k = 0; k < 4; k++) pts.push(new THREE.Vector3((R() - .5) * 0.9, -0.28, (R() - .5) * 0.9));   // base ampia e piatta
+  let g = new ConvexGeometry(pts);
+  g = g.toNonIndexed ? g.toNonIndexed() : g;
   g.deleteAttribute('uv');
-  g.computeVertexNormals();                  // normali per faccia = sfaccettato
+  g.computeVertexNormals();
   return g;
 }
-const chunkGeo = makeChunkGeometry();
-const aBirthArr = new Float32Array(P.MAX).fill(1e9);
-const aDurArr = new Float32Array(P.MAX).fill(2);
-const aDeathArr = new Float32Array(P.MAX).fill(-1e9);
-const aTintArr = new Float32Array(P.MAX);
-const aBirth = new THREE.InstancedBufferAttribute(aBirthArr, 1);
-const aDur = new THREE.InstancedBufferAttribute(aDurArr, 1);
-const aDeath = new THREE.InstancedBufferAttribute(aDeathArr, 1);
-const aTint = new THREE.InstancedBufferAttribute(aTintArr, 1);
-chunkGeo.setAttribute('aBirth', aBirth);
-chunkGeo.setAttribute('aDur', aDur);
-chunkGeo.setAttribute('aDeath', aDeath);
-chunkGeo.setAttribute('aTint', aTint);
+const VARIANTS = 4;
+const pools = [];
+const zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
-// ------------------------------------------------------------------ materiale con crescita su GPU
+// ------------------------------------------------------------------ materiale: crescita su GPU
 const uTime = uniform(0);
 const nBirth = attribute('aBirth', 'float');
 const nDur = attribute('aDur', 'float');
 const nDeath = attribute('aDeath', 'float');
 const nTint = attribute('aTint', 'float');
-
 const age = uTime.sub(nBirth);
 const g01 = clamp(age.div(nDur), 0, 1);
-const grow = float(1).sub(pow(float(1).sub(g01), 3));                  // ease-out cubico
+const grow = float(1).sub(pow(float(1).sub(g01), 3));                   // ease-out cubico
 const dead = clamp(uTime.sub(nDeath).div(P.shrink), 0, 1);
 const life = grow.mul(float(1).sub(dead.mul(dead)));
-const sizeNode = life;
+const grownPos = positionLocal.mul(life).add(vec3(0, float(-0.5).mul(float(1).sub(grow)), 0));   // emerge dal basso
 
-const chunkMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.92, metalness: 0 });
-const grownPos = positionLocal.mul(sizeNode).add(vec3(0, float(-0.45).mul(float(1).sub(grow)), 0));
+const chunkMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, metalness: 0 });
 chunkMat.positionNode = grownPos;
 chunkMat.castShadowPositionNode = grownPos;
-// colore: stessa pietra della roccia + variazione per istanza + chiarore sul materiale appena nato
-const fresh = float(1).sub(smoothstep(0, 5, age));
-const tex = triplanarTexture(texture(stoneTex), null, null, triScale, positionWorld, normalWorld);
-chunkMat.colorNode = tex.mul(mix(float(0.70), float(1.05), nTint)).add(vec3(0.10, 0.075, 0.04).mul(fresh));
+const fresh = float(1).sub(smoothstep(0, 4, age));
+const tex = triplanarTexture(texture(stoneTex), null, null, float(1.6), positionWorld, normalWorld).rgb;
+const lum = dot(tex, vec3(0.3, 0.59, 0.11));
+// tint -> da pietra beige porosa (foto) a scheggia grigia compatta (pietra.jpg)
+const slate = vec3(lum).mul(vec3(0.78, 0.82, 0.86)).mul(0.72);
+const stone = tex.mul(0.95);
+chunkMat.colorNode = mix(stone, slate, smoothstep(0.35, 0.8, nTint)).mul(mix(float(0.85), float(1.1), nTint.mul(7.31).fract()))
+  .add(vec3(0.11, 0.08, 0.045).mul(fresh));
 
-const chunks = new THREE.InstancedMesh(chunkGeo, chunkMat, P.MAX);
-chunks.frustumCulled = false;
-chunks.castShadow = chunks.receiveShadow = true;
-// tutte le istanze partono a scala zero (nascita nel futuro)
-const zero = new THREE.Matrix4().makeScale(0, 0, 0);
-for (let i = 0; i < P.MAX; i++) chunks.setMatrixAt(i, zero);
-scene.add(chunks);
+for (let v = 0; v < VARIANTS; v++) {
+  const max = Math.floor(P.MAX / VARIANTS);
+  const geo = makeShard(v + 1);
+  const pool = {
+    max, cursor: 0, geo,
+    birth: new Float32Array(max).fill(1e9), dur: new Float32Array(max).fill(2),
+    death: new Float32Array(max).fill(-1e9), tint: new Float32Array(max),
+  };
+  pool.aBirth = new THREE.InstancedBufferAttribute(pool.birth, 1);
+  pool.aDur = new THREE.InstancedBufferAttribute(pool.dur, 1);
+  pool.aDeath = new THREE.InstancedBufferAttribute(pool.death, 1);
+  pool.aTint = new THREE.InstancedBufferAttribute(pool.tint, 1);
+  geo.setAttribute('aBirth', pool.aBirth); geo.setAttribute('aDur', pool.aDur);
+  geo.setAttribute('aDeath', pool.aDeath); geo.setAttribute('aTint', pool.aTint);
+  pool.mesh = new THREE.InstancedMesh(geo, chunkMat, max);
+  pool.mesh.frustumCulled = false;
+  pool.mesh.castShadow = pool.mesh.receiveShadow = true;
+  for (let i = 0; i < max; i++) pool.mesh.setMatrixAt(i, zero);
+  scene.add(pool.mesh);
+  pools.push(pool);
+}
 
-// ------------------------------------------------------------------ sistema di crescita
-const sim = {
-  time: 0, cursor: 0, budget: 0, alive: 0, seeds: [], attractors: [],
-};
+// ------------------------------------------------------------------ generazione
+const sim = { time: 0, brushes: new Map() };
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 const _p = new THREE.Vector3(), _n = new THREE.Vector3(), _up = new THREE.Vector3(), _s = new THREE.Vector3();
 const _t1 = new THREE.Vector3(), _t2 = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
 
-function newSeed() {
-  let i; do { i = (Math.random() * surf.count) | 0; } while (surf.P3[i * 3 + 1] < 0.25);
-  return {
-    p: new THREE.Vector3(surf.P3[i * 3], surf.P3[i * 3 + 1], surf.P3[i * 3 + 2]),
-    t0: sim.time, life: pick(P.seedLife), speed: pick(P.seedSpeed), strength: rnd(0.7, 1),
-  };
-}
-function resetSim() {
-  sim.time = 0; sim.cursor = 0; sim.budget = 0;
-  aBirthArr.fill(1e9); aDeathArr.fill(-1e9);
-  sim.seeds = Array.from({ length: P.seeds }, newSeed);
-  aBirth.needsUpdate = aDeath.needsUpdate = true;
-}
-const hash3 = (x, y, z) => { const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453; return s - Math.floor(s); };
-
-function freeSlot() {
-  for (let k = 0; k < P.MAX; k++) {
-    const i = (sim.cursor + k) % P.MAX;
-    if (sim.time > aDeathArr[i] + P.shrink) { sim.cursor = (i + 1) % P.MAX; return i; }
+function spawnChunk(px, py, pz, nx, ny, nz, size, tiltMax, delay) {
+  const pool = pools[(Math.random() * VARIANTS) | 0];
+  let i = -1;
+  for (let k = 0; k < pool.max; k++) {
+    const j = (pool.cursor + k) % pool.max;
+    if (sim.time > pool.death[j] + P.shrink) { i = j; pool.cursor = (j + 1) % pool.max; break; }
   }
-  return -1;
-}
-function spawnChunk(px, py, pz, nx, ny, nz, size, tiltMax) {
-  const i = freeSlot();
   if (i < 0) return false;
   _n.set(nx, ny, nz);
-  // inclina leggermente rispetto alla normale
   _t1.set(Math.random() - .5, Math.random() - .5, Math.random() - .5).cross(_n).normalize();
   _up.copy(_n).applyAxisAngle(_t1, Math.random() * tiltMax).normalize();
   _q.setFromUnitVectors(_Y, _up);
   _q2.setFromAxisAngle(_up, Math.random() * Math.PI * 2);
   _q.premultiply(_q2);
-  _s.set(size * rnd(0.8, 1.3), size * rnd(0.6, 1.1), size * rnd(0.8, 1.3));
-  _p.set(px, py, pz).addScaledVector(_n, -size * 0.18);   // leggermente affondato
+  _s.set(size * rnd(0.9, 1.5), size * rnd(0.45, 0.9), size * rnd(0.8, 1.3));
+  _p.set(px, py, pz).addScaledVector(_n, -size * 0.12);
   _m.compose(_p, _q, _s);
-  chunks.setMatrixAt(i, _m);
-  aBirthArr[i] = sim.time;
-  aDurArr[i] = pick(P.growTime) * (0.6 + size * 5);
-  aDeathArr[i] = sim.time + pick(P.life);
-  aTintArr[i] = Math.random();
+  pool.mesh.setMatrixAt(i, _m);
+  pool.birth[i] = sim.time + delay;
+  pool.dur[i] = pick(P.growTime) * (0.6 + size * 5);
+  pool.death[i] = sim.time + delay + pick(P.life);
+  pool.tint[i] = Math.random();
+  pool.dirty = true;
   return true;
 }
-function spawnCluster(i) {
+function spawnAt(i, falloff) {
   const px = surf.P3[i * 3], py = surf.P3[i * 3 + 1], pz = surf.P3[i * 3 + 2];
   const nx = surf.N3[i * 3], ny = surf.N3[i * 3 + 1], nz = surf.N3[i * 3 + 2];
+  if (py < 0.1) return;
+  // strati: ogni passaggio nello stesso punto sposta il frammento piu' in fuori
+  const key = lk(px, py, pz);
+  const layer = Math.min(layerGrid.get(key) ?? 0, P.maxLayers * 6);
+  layerGrid.set(key, layer + 1);
+  const lift = Math.floor(layer / 6) * P.layerStep;
   const u = Math.random();
-  const size = P.size[0] + (P.size[1] - P.size[0]) * Math.pow(u, 2.6);   // molti piccoli, pochi grandi
-  if (!spawnChunk(px, py, pz, nx, ny, nz, size, 0.5)) return 0;
-  let n = 1;
-  if (size > 0.06 && Math.random() < P.clusterChance * 2 || Math.random() < P.clusterChance * 0.4) {
+  const size = (P.size[0] + (P.size[1] - P.size[0]) * Math.pow(u, 2.4)) * (0.55 + 0.45 * falloff);   // piu' grandi al centro del pennello
+  const delay = pick(P.delay);
+  const ox = px + nx * lift, oy = py + ny * lift, oz = pz + nz * lift;
+  spawnChunk(ox, oy, oz, nx, ny, nz, size, 0.3 + layer * 0.03, delay);
+  if (size > 0.05 && Math.random() < P.clusterChance * 1.6) {
     _n.set(nx, ny, nz);
     _t1.set(0, 1, 0).cross(_n); if (_t1.lengthSq() < 1e-4) _t1.set(1, 0, 0);
     _t1.normalize(); _t2.crossVectors(_n, _t1);
-    const kids = 2 + ((Math.random() * 5) | 0);
+    const kids = 2 + ((Math.random() * 4) | 0);
     for (let k = 0; k < kids; k++) {
-      const a = Math.random() * Math.PI * 2, r = size * rnd(0.6, 1.5);
-      const kx = px + (_t1.x * Math.cos(a) + _t2.x * Math.sin(a)) * r;
-      const ky = py + (_t1.y * Math.cos(a) + _t2.y * Math.sin(a)) * r;
-      const kz = pz + (_t1.z * Math.cos(a) + _t2.z * Math.sin(a)) * r;
-      if (ky > 0.1 && spawnChunk(kx, ky, kz, nx, ny, nz, size * rnd(0.3, 0.65), 0.95)) n++;
+      const a = Math.random() * Math.PI * 2, r = size * rnd(0.7, 1.6);
+      const kx = ox + (_t1.x * Math.cos(a) + _t2.x * Math.sin(a)) * r;
+      const ky = oy + (_t1.y * Math.cos(a) + _t2.y * Math.sin(a)) * r;
+      const kz = oz + (_t1.z * Math.cos(a) + _t2.z * Math.sin(a)) * r;
+      if (ky > 0.1) spawnChunk(kx, ky, kz, nx, ny, nz, size * rnd(0.3, 0.6), 0.9, delay + rnd(0.1, 0.6));
     }
   }
-  return n;
 }
 
-// peso di spawn di un punto: fronti autonomi + attrattori (puntatore, persone)
-function weightAt(x, y, z) {
-  let w = 0;
-  const wob = (hash3(Math.round(x * 14), Math.round(y * 14), Math.round(z * 14)) - 0.5) * 0.10;  // bordo organico
-  for (const s of sim.seeds) {
-    const a = sim.time - s.t0;
-    const R = s.speed * a;
-    const d = Math.hypot(x - s.p.x, y - s.p.y, z - s.p.z) + wob;
-    const fade = Math.max(0, 1 - Math.pow(a / s.life, 3));
-    let v = 0;
-    if (d < R) { const e = (R - d) / P.band; v = 0.05 + 0.95 * Math.exp(-e * e); }
-    else { const e = (d - R) / (P.band * 0.35); v = Math.exp(-e * e); }
-    w = Math.max(w, v * fade * s.strength);
+// un pennello = una persona (o il mouse). Posizione corrente + precedente sulla roccia.
+function stepBrush(b, dt) {
+  const seg = b.prev ? b.pos.distanceTo(b.prev) : 0;
+  const moved = seg < 0.7 ? seg : 0;                           // ignora i salti (rientro sulla roccia)
+  b.budget += moved * P.perMeter + P.stillRate * dt;
+  let guard = 0;
+  while (b.budget >= 1 && guard++ < 160) {
+    b.budget -= 1;
+    const t = b.prev && moved > 0 ? Math.random() : 1;
+    const x = b.prev ? b.prev.x + (b.pos.x - b.prev.x) * t : b.pos.x;
+    const y = b.prev ? b.prev.y + (b.pos.y - b.prev.y) * t : b.pos.y;
+    const z = b.prev ? b.prev.z + (b.pos.z - b.prev.z) * t : b.pos.z;
+    const i = sampleNear(x, y, z, P.brushRadius);
+    if (i < 0) continue;
+    const d = Math.hypot(surf.P3[i * 3] - x, surf.P3[i * 3 + 1] - y, surf.P3[i * 3 + 2] - z) / P.brushRadius;
+    spawnAt(i, Math.exp(-d * d * 2));
   }
-  for (const at of sim.attractors) {
-    const d = Math.hypot(x - at.x, y - at.y, z - at.z) + wob * 0.5;
-    const e = d / P.attractorRadius;
-    w = Math.max(w, Math.exp(-e * e * 2) * at.strength);
-  }
-  return w;
+  b.budget = Math.min(b.budget, 4);
+  (b.prev ??= new THREE.Vector3()).copy(b.pos);
 }
 
 function stepSim(dt) {
   sim.time += dt;
-  // ricicla i semi esauriti
-  for (let k = 0; k < sim.seeds.length; k++) if (sim.time - sim.seeds[k].t0 > sim.seeds[k].life) sim.seeds[k] = newSeed();
-  const rate = P.baseRate + (sim.attractors.length ? P.attractorRate : 0);
-  sim.budget = Math.min(sim.budget + rate * dt, 400);
-  let tries = 2500, changed = false;
-  while (sim.budget > 0 && tries-- > 0) {
-    const i = (Math.random() * surf.count) | 0;
-    if (surf.P3[i * 3 + 1] < 0.12) continue;           // niente frammenti "sospesi" sulla base
-    const w = weightAt(surf.P3[i * 3], surf.P3[i * 3 + 1], surf.P3[i * 3 + 2]);
-    if (Math.random() < w) { sim.budget -= Math.max(1, spawnCluster(i)); changed = true; }
-  }
-  if (changed) {
-    chunks.instanceMatrix.needsUpdate = true;
-    aBirth.needsUpdate = aDur.needsUpdate = aDeath.needsUpdate = aTint.needsUpdate = true;
+  for (const b of sim.brushes.values()) if (b.active) stepBrush(b, dt);
+  for (const p of pools) if (p.dirty) {
+    p.mesh.instanceMatrix.needsUpdate = true;
+    p.aBirth.needsUpdate = p.aDur.needsUpdate = p.aDeath.needsUpdate = p.aTint.needsUpdate = true;
+    p.dirty = false;
   }
   uTime.value = sim.time;
 }
+function resetSim() {
+  sim.time = 0; sim.brushes.clear(); layerGrid.clear();
+  for (const p of pools) {
+    p.birth.fill(1e9); p.death.fill(-1e9); p.cursor = 0;
+    p.aBirth.needsUpdate = p.aDeath.needsUpdate = true;
+  }
+}
 
-// ------------------------------------------------------------------ puntatore / persone come attrattori
+// ------------------------------------------------------------------ input: mouse/trackpad e (poi) tracker
 const ray = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-const pointerAttractor = { x: 0, y: 0, z: 0, strength: 1 };
 function hitRock(nx, ny) {
   ndc.set(nx * 2 - 1, -(ny * 2 - 1));
   ray.setFromCamera(ndc, camera);
-  const h = ray.intersectObject(rock, false)[0];
-  return h ? h.point : null;
+  return ray.intersectObject(rock, false)[0] ?? null;
 }
-let pointerOn = false;
-addEventListener('pointermove', (e) => {
-  const hit = hitRock(e.clientX / innerWidth, e.clientY / innerHeight);
-  pointerOn = !!hit;
-  if (hit) Object.assign(pointerAttractor, { x: hit.x, y: hit.y, z: hit.z });
-  refreshAttractors();
-});
-let trackerAttractors = [];
-function refreshAttractors() {
-  sim.attractors = [...(pointerOn ? [pointerAttractor] : []), ...trackerAttractors];
+function brush(id) {
+  let b = sim.brushes.get(id);
+  if (!b) { b = { pos: new THREE.Vector3(), prev: null, budget: 0, active: false, normal: new THREE.Vector3(0, 1, 0) }; sim.brushes.set(id, b); }
+  return b;
 }
-// API per il tracking: window.rockGrowth.setTrackers([[x,y], ...]) con x,y normalizzati 0..1 (come MediaPipe)
+function setBrush(id, hit) {
+  const b = brush(id);
+  if (hit) {
+    b.pos.copy(hit.point); b.normal.copy(hit.face.normal);
+    b.active = true;
+  } else { b.active = false; b.prev = null; }     // uscito dalla roccia: il prossimo ingresso non crea una scia di salto
+}
+addEventListener('pointermove', (e) => setBrush('mouse', hitRock(e.clientX / innerWidth, e.clientY / innerHeight)));
+document.addEventListener('pointerleave', () => setBrush('mouse', null));
+
+// API tracking: window.rockGrowth.setTrackers([[x,y], ...]) con x,y normalizzati 0..1 (MediaPipe).
+// Ogni indice e' una persona/landmark con il proprio pennello.
+const seen = new Set();
 window.rockGrowth = {
   setTrackers(pts) {
-    trackerAttractors = [];
-    for (const [x, y] of pts) { const h = hitRock(x, y); if (h) trackerAttractors.push({ x: h.x, y: h.y, z: h.z, strength: 1 }); }
-    refreshAttractors();
+    seen.clear();
+    pts.forEach(([x, y], k) => { setBrush('t' + k, hitRock(x, y)); seen.add('t' + k); });
+    for (const id of sim.brushes.keys()) if (id.startsWith('t') && !seen.has(id)) setBrush(id, null);
   },
-  advance(seconds) { for (let t = 0; t < seconds; t += 1 / 30) stepSim(1 / 30); },   // per anteprime/test
+  advance(seconds) { for (let t = 0; t < seconds; t += 1 / 30) stepSim(1 / 30); },   // per test
   reset: resetSim, params: P, sim,
 };
-addEventListener('keydown', (e) => {
-  if (e.key === 'r') resetSim();
-  if (e.key === ' ') controls.autoRotate = !controls.autoRotate;
-});
+addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
 
 // ------------------------------------------------------------------ loop
-resetSim();
 const hud = document.getElementById('hud');
 const clock = new THREE.Clock();
-let acc = 0, frames = 0, fps = 0;
-const qs = new URLSearchParams(location.search);
-if (qs.has('ff')) window.rockGrowth.advance(parseFloat(qs.get('ff')));
+let acc = 0, frames = 0, fps = 0, haloI = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   stepSim(dt);
   controls.update();
+  // alone sul pennello principale
+  const mb = sim.brushes.get('mouse');
+  const on = mb?.active ? 1 : 0;
+  haloI += (on * 2.2 - haloI) * Math.min(1, dt * 8);
+  halo.intensity = haloI;
+  if (mb) halo.position.copy(mb.pos).addScaledVector(mb.normal, 0.18);
   renderer.render(scene, camera);
   acc += dt; frames++;
-  if (acc > 0.5) { fps = Math.round(frames / acc); acc = 0; frames = 0; }
-  let alive = 0; for (let i = 0; i < P.MAX; i++) if (sim.time < aDeathArr[i] && aBirthArr[i] < sim.time) alive++;
-  hud.textContent = `${backend} · ${fps} fps · t=${sim.time.toFixed(0)}s · frammenti ${alive}/${P.MAX}\nmuovi il mouse sulla roccia = presenza · R reset · spazio = rotazione`;
+  if (acc > 0.5) {
+    fps = Math.round(frames / acc); acc = 0; frames = 0;
+    let alive = 0;
+    for (const p of pools) for (let i = 0; i < p.max; i++) if (sim.time < p.death[i] && p.birth[i] < sim.time) alive++;
+    hud.textContent = `${backend} · ${fps} fps · frammenti ${alive}/${P.MAX}\nmuovi il trackpad sulla roccia per generare · R reset · tasto destro = ruota`;
+  }
 });

@@ -1,9 +1,12 @@
 # Roccia viva — Three.js WebGPU
 
     cd Roccia/web && npm install && python3 -m http.server 8123
-    # apri http://localhost:8123  (Chrome/Edge/Safari con WebGPU; altrimenti fallback WebGL2)
+    # apri http://localhost:8123  (WebGPU se disponibile, altrimenti fallback WebGL2)
 
-- mouse sulla roccia = presenza di una persona (la crescita accelera sotto il cursore)
-- R = reset · spazio = rotazione camera · `?ff=40` = anteprima dopo 40 s di crescita
-- Tracking: `window.rockGrowth.setTrackers([[x,y],...])` con coordinate normalizzate 0..1 (come MediaPipe)
-- Parametri live: `window.rockGrowth.params` (baseRate, seedSpeed, size, life, ...)
+- **muovi il trackpad/mouse sulla roccia** = generi roccia lungo il percorso (piu' veloce = piu' roccia);
+  ripassare nello stesso punto accumula strati; da fermi la crescita rallenta.
+- R = reset · tasto destro + trascina = ruota la camera
+- Tracking: `window.rockGrowth.setTrackers([[x,y],...])` con coordinate normalizzate 0..1 (come MediaPipe);
+  ogni indice e' una persona/landmark con il suo pennello.
+- Parametri live: `window.rockGrowth.params` (perMeter, brushRadius, life, size, ...)
+- Forme: schegge angolari (involucri convessi) ispirate a `pietra.jpg`; texture dalle foto in `assets/`.
