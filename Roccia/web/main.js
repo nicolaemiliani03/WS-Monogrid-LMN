@@ -9,14 +9,15 @@
 //  - LIVELLI: i frammenti nuovi nascono nel piano piu' vicino, nitidi e in risalto; invecchiando
 //    arretrano in profondita', si sfocano (profondita' di campo) e sfumano nella nebbia di fondo.
 //    Cosi' le ultime persone che passano restano sempre le piu' leggibili.
-//  - i colori partono quasi uniformi e, man mano che l'ammasso cresce, si aprono nelle
-//    variazioni della pietra (sabbia, ocra, ruggine, grigio ardesia, basalto, muschio, lichene).
+//  - l'aspetto viene dalle tre foto di roccia: ogni frammento ne porta una (mappata sul frammento
+//    stesso, quindi resta attaccata mentre cresce e arretra), con piccole variazioni di luminosita'.
 
 import * as THREE from 'three/webgpu';
-import { float, vec3, attribute, uniform, clamp, pow, mix, texture, triplanarTexture, exp, pass,
-         positionLocal, positionWorld, normalWorld, smoothstep, dot } from 'three/tsl';
+import { float, vec3, attribute, uniform, clamp, pow, mix, texture, triplanarTexture, exp, pass, step, fract,
+         positionLocal, positionGeometry, normalGeometry, smoothstep, dot } from 'three/tsl';
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
+import { createSilhouetteSource } from './tracker/silhouette-source.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
@@ -29,7 +30,7 @@ const P = {
   growTime: [0.7, 2.0],  // crescita (s)
   delay: [0, 0.35],      // nascita sfalsata (s)
   kidsChance: 0.55,
-  colorRamp: 4200,       // frammenti oltre i quali la palette e' al massimo della variazione
+  texScale: 4.0,         // ripetizioni della texture per metro (grana visibile sul frammento)
   frontZ: 0.7,           // piano dei frammenti appena nati (piu' vicino alla camera)
   backDepth: 5.0,        // quanto arretrano al massimo (m)
   tau: 30,               // tempo caratteristico di arretramento (s): ~metà in 20 s, quasi tutto in 90 s
@@ -78,10 +79,14 @@ resizeView();
 addEventListener('resize', resizeView);
 
 // ------------------------------------------------------------------ texture (grana della pietra)
-const stoneTex = new THREE.TextureLoader().load('./assets/stone3210.jpg');
-stoneTex.wrapS = stoneTex.wrapT = THREE.RepeatWrapping;
-stoneTex.colorSpace = THREE.SRGBColorSpace;
-stoneTex.anisotropy = 8;
+const loader = new THREE.TextureLoader();
+const stoneTex = ['3210', '3211', '3212'].map((id) => {
+  const t = loader.load(`./assets/stone${id}.jpg`);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+});
 
 // ------------------------------------------------------------------ forma: scheggia allungata, base nell'origine
 // involucro convesso -> facce piane e spigoli vivi (pietra.jpg); asse lungo +X, base in x=0
@@ -129,15 +134,20 @@ const grownPos = nO.add(positionLocal.sub(nO).mul(life).mul(kPersp))
 const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0 });
 mat.positionNode = grownPos;
 mat.castShadowPositionNode = grownPos;
-const tex = triplanarTexture(texture(stoneTex), null, null, float(2.2), positionWorld, normalWorld).rgb;
-const lum = dot(tex, vec3(0.3, 0.59, 0.11));
+// per-istanza: aColor = (indice texture, lunghezza, seme casuale)
+const nTexIdx = nColor.x, nLen = nColor.y, nSeed = nColor.z;
+// coordinate della texture: spazio della geometria del frammento (stabile) x lunghezza = metri; offset casuale per frammento
+const tcoord = positionGeometry.mul(nLen).mul(P.texScale).add(vec3(nSeed.mul(7.3), nSeed.mul(3.1), nSeed.mul(5.7)));
+const sample = (t) => triplanarTexture(texture(t), null, null, float(1), tcoord, normalGeometry).rgb;
+const tex = mix(mix(sample(stoneTex[0]), sample(stoneTex[1]), step(0.5, nTexIdx)), sample(stoneTex[2]), step(1.5, nTexIdx));
+const tone = float(0.88).add(fract(nSeed.mul(13.7)).mul(0.26));                // piccola variazione di luminosita' per frammento
 const fresh = float(1).sub(smoothstep(0, 3.5, age));                          // appena nato: piu' chiaro
 const recent = exp(clamp(age, 0, 1e4).negate().div(9));                       // evidenza delle ultime presenze (~9 s)
-const base = nColor.mul(mix(float(0.5), float(1.45), lum));
+const base = tex.mul(tone).mul(1.12);
 const grey = vec3(dot(base, vec3(0.3, 0.59, 0.11)));
-const vivid = mix(grey, base, float(1).add(recent.mul(0.55))).mul(float(1).add(recent.mul(0.22)));   // nuovi: piu' saturi e luminosi
+const vivid = mix(grey, base, float(1).add(recent.mul(0.45))).mul(float(1).add(recent.mul(0.22)));   // nuovi: piu' saturi e luminosi
 const faded = mix(vivid, vec3(BG.r, BG.g, BG.b).mul(0.97), back.mul(P.fog));                           // vecchi: nebbia di fondo
-mat.colorNode = faded.add(vec3(0.09, 0.08, 0.06).mul(fresh));
+mat.colorNode = faded.add(vec3(0.06, 0.055, 0.045).mul(fresh));
 
 const VARIANTS = 4;
 const pools = [];
@@ -164,35 +174,7 @@ for (let v = 0; v < VARIANTS; v++) {
   pools.push(pool);
 }
 
-// ------------------------------------------------------------------ palette della roccia (dalle foto) + variazione crescente
-// ordine pensato per transizioni plausibili: sabbia > tan > ocra > ruggine > basalto > ardesia > grigio > lichene > muschio
-const ramp = ['#d8cfbc', '#c6b693', '#b39e74', '#9a7c64', '#625d58', '#747b7d', '#9ea2a0', '#d6d4c8', '#8d8b5c'].map((h) => new THREE.Color(h));
-const hash = (x, y, z) => { const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return s - Math.floor(s); };
-const sm = (t) => t * t * (3 - 2 * t);
-function vnoise(x, y, z) {
-  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
-  const xf = sm(x - xi), yf = sm(y - yi), zf = sm(z - zi);
-  const l = (a, b, t) => a + (b - a) * t;
-  return l(
-    l(l(hash(xi, yi, zi), hash(xi + 1, yi, zi), xf), l(hash(xi, yi + 1, zi), hash(xi + 1, yi + 1, zi), xf), yf),
-    l(l(hash(xi, yi, zi + 1), hash(xi + 1, yi, zi + 1), xf), l(hash(xi, yi + 1, zi + 1), hash(xi + 1, yi + 1, zi + 1), xf), yf), zf);
-}
-const _c = new THREE.Color();
-const rampAt = (t, out) => {
-  t = Math.min(0.9999, Math.max(0, t)) * (ramp.length - 1);
-  const i = Math.floor(t);
-  return out.copy(ramp[i]).lerp(ramp[i + 1], t - i);
-};
 let total = 0;     // frammenti generati finora
-function colorFor(x, y, z, out) {
-  const open = Math.min(1, total / P.colorRamp);                       // 0 = quasi uniforme, 1 = tutta la gamma
-  const region = vnoise(x * 0.9 + 3.1, y * 0.9 + 7.7, z * 0.9);        // zone coerenti: l'ammasso ha "regioni" di colore
-  const center = 0.06 + region * (0.22 + 0.62 * open);                 // le regioni si distribuiscono sempre piu' sulla rampa
-  const t = center + gauss() * (0.03 + 0.12 * open);
-  rampAt(t, out);
-  const v = 1 + gauss() * (0.05 + 0.08 * open);
-  return out.multiplyScalar(v);
-}
 
 // ------------------------------------------------------------------ generazione
 const sim = { time: 0, brushes: new Map() };
@@ -224,8 +206,7 @@ function spawnShard(px, py, pz, dir, length, delay) {
   pool.T[i * 3 + 1] = pick(P.growTime) * (0.55 + length * 2.2);
   pool.T[i * 3 + 2] = 1e9;
   pool.used[i] = 1;
-  colorFor(px, py, pz, _c);
-  pool.color[i * 3] = _c.r; pool.color[i * 3 + 1] = _c.g; pool.color[i * 3 + 2] = _c.b;
+  pool.color[i * 3] = Math.floor(Math.random() * 3); pool.color[i * 3 + 1] = length; pool.color[i * 3 + 2] = Math.random();
   pool.dirty = true;
   total++;
   return true;
@@ -343,6 +324,61 @@ window.rockGrowth = {
 };
 addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
 
+// ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)
+// Ogni persona inquadrata = una dorsale: il suo centro (specchiato, 0..1) guida un pennello con ID stabile.
+// Si attiva con il pulsante in basso a sinistra, col tasto C, oppure aprendo la pagina con ?cam=1. Tasto D = anteprima.
+const camVideo = document.createElement('video');
+camVideo.muted = true; camVideo.playsInline = true;
+const dbg = document.createElement('canvas');
+dbg.width = 224; dbg.height = 168;
+Object.assign(dbg.style, { position: 'fixed', left: '16px', top: 'auto', right: 'auto', bottom: '16px', width: '224px', height: '168px', zIndex: 5,
+  borderRadius: '8px', background: '#000a', display: 'none', pointerEvents: 'none', transform: 'none' });
+dbg.style.position = 'fixed';
+document.body.append(dbg);
+const dctx = dbg.getContext('2d');
+const camBtn = document.createElement('button');
+camBtn.textContent = 'Attiva camera';
+Object.assign(camBtn.style, { position: 'fixed', left: '16px', bottom: '16px', zIndex: 6, font: '500 13px "Helvetica Neue", Arial, sans-serif',
+  padding: '9px 16px', border: '1px solid #2b2f30', borderRadius: '999px', background: 'rgba(255,255,255,.7)', color: '#2b2f30', cursor: 'pointer' });
+document.body.append(camBtn);
+
+let camSeen = new Set();
+function onSilhouettes(list) {
+  touch();
+  camSeen.clear();
+  for (const s of list) {
+    if (s.waiting) continue;                                   // coperta da un'altra persona: non spinge
+    const id = 'p' + s.id;
+    setBrush(id, ndcToWorld(s.centroid.x, s.centroid.y), 1);
+    camSeen.add(id);
+  }
+  for (const id of [...sim.brushes.keys()]) if (id.startsWith('p') && !camSeen.has(id)) setBrush(id, null);
+  // anteprima: sagome e rettangoli
+  dctx.clearRect(0, 0, dbg.width, dbg.height);
+  dctx.fillStyle = 'rgba(0,0,0,.45)'; dctx.fillRect(0, 0, dbg.width, dbg.height);
+  for (const s of list) {
+    dctx.strokeStyle = s.waiting ? '#ff9' : '#7df';
+    dctx.strokeRect(s.bbox.x * dbg.width, s.bbox.y * dbg.height, s.bbox.w * dbg.width, s.bbox.h * dbg.height);
+    dctx.fillStyle = '#fff'; dctx.fillText('#' + s.id, s.bbox.x * dbg.width + 3, s.bbox.y * dbg.height + 11);
+    dctx.beginPath(); dctx.arc(s.centroid.x * dbg.width, s.centroid.y * dbg.height, 3, 0, 7); dctx.fill();
+  }
+}
+const cam = createSilhouetteSource(onSilhouettes);
+cam.params.showVideo = false;
+async function startCam() {
+  camBtn.textContent = 'Caricamento…'; camBtn.disabled = true;
+  await cam.start(camVideo);
+  if (cam.status.value === 'running') { camBtn.style.display = 'none'; dbg.style.display = 'block'; }
+  else { camBtn.disabled = false; camBtn.textContent = cam.errorMessage.value || 'Riprova camera'; }
+}
+camBtn.addEventListener('click', startCam);
+addEventListener('keydown', (e) => {
+  if (e.key === 'c') startCam();
+  if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
+});
+window.silhouetteCam = cam;
+if (new URLSearchParams(location.search).get('cam') === '1') startCam();
+
 // ------------------------------------------------------------------ intro: un cursore "fantasma" disegna il primo tratto
 const ghost = brush('ghost');
 const ghostAt = (t) => new THREE.Vector3((-0.36 + 0.72 * t) * viewW, (0.06 + 0.1 * Math.sin(t * 5.2) - 0.1 * t) * viewH, 0);
@@ -357,9 +393,7 @@ const uBlur = uniform(P.blur);
 pipeline.outputNode = dof(scenePass.getTextureNode(), scenePass.getViewZNode(), uFocus, uRange, uBlur);
 
 // ------------------------------------------------------------------ loop
-const countEl = document.getElementById('count');
 const clock = new THREE.Clock();
-let shownCount = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   if (!interacted && ghostT < 1) {
@@ -375,6 +409,4 @@ renderer.setAnimationLoop(() => {
   camera.lookAt(0, 0, 0);
   uBlur.value = P.blur; uRange.value = P.backDepth * 0.8;
   pipeline.render();
-  shownCount += (total - shownCount) * Math.min(1, dt * 6);
-  countEl.textContent = String(Math.round(shownCount)).padStart(4, '0');
 });
