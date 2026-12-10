@@ -8,7 +8,7 @@
 - **Livelli**: i frammenti nuovi nascono nel piano piu' vicino (nitidi, saturi, luminosi); invecchiando arretrano,
   si sfocano (profondita' di campo) e sfumano nella nebbia di fondo. Cosi' le ultime persone restano le piu' leggibili.
   Parametri: `backDepth`, `tau` (tempo di arretramento), `blur`, `fog`.
-- I colori partono quasi uniformi e si aprono nelle variazioni della pietra man mano che l'ammasso cresce.
-- Un cursore "fantasma" disegna il primo tratto finche' non tocchi nulla. R = reset.
+- **Texture**: ogni frammento porta una delle tre foto di roccia in `assets/` (`stone3210/3211/3212.jpg`), mappata sul frammento stesso. Parametro: `texScale`.
+- Nessun testo in pagina. Un cursore "fantasma" disegna il primo tratto finche' non tocchi nulla. R = reset.
 - Tracking: `window.rockGrowth.setTrackers([[x,y],...])` (coordinate 0..1 come MediaPipe), un pennello per persona.
-- Parametri live: `window.rockGrowth.params` (perMeter, spread, depth, length, colorRamp, ...)
+- Parametri live: `window.rockGrowth.params` (perMeter, spread, depth, length, texScale, ...)
