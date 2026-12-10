@@ -15,5 +15,14 @@
 
 ## Camera (Silhouette Tracker)
 Il tracker di persone (branch `silhouette-tracker`) è integrato in `tracker/` come JavaScript puro. Ogni persona inquadrata
-guida una dorsale con ID stabile. Attivalo col pulsante «Attiva camera», col tasto `C` o con `?cam=1` (Chrome/Edge).
+ha uno SCHELETRO (33 punti di MediaPipe) e ogni punto importante guida una dorsale con ID stabile. Attivalo col pulsante «Attiva camera», col tasto `C` o con `?cam=1` (Chrome/Edge).
 Tasto `D` = mostra/nascondi l'anteprima delle sagome. Il mouse continua a funzionare in parallelo.
+
+### Scheletro e pennelli
+- Il tracker restituisce, per ogni persona, `skeleton`: 33 punti `{x, y, v}` (x gia' specchiata, y 0..1, v = visibilita'). Le persone coperte (`waiting`) hanno lo scheletro spostato alla posizione prevista, ma non spingono.
+- Pennelli con id `p<ID>:<nome>`: **testa** (naso), **mani** (polsi), **piedi** (caviglie), **bacino** (punto medio delle anche). Se un punto e' poco visibile (`minVis`) il suo pennello si spegne.
+- Piu' veloce si muove il punto, piu' roccia nasce; un punto fermo non ne genera (zona morta `deadZone` contro il tremolio).
+- Parametri in `window.rockGrowth.params.skeleton`: `joints` (guadagno per gruppo: `testa`, `mani`, `piedi`, `bacino`; 0 = spento), `minVis` (0.5), `total` (roccia totale per persona, divisa tra i punti attivi), `deadZone`, `useCenter` (pennello al centro come prima, default `false`).
+- **Lungo le ossa**: `bones: true` aggiunge pennelli a meta' di braccia, gambe e tronco (12 al massimo per persona); `bonesGain` regola quanta roccia. Default `false`: costa un po' di FPS.
+- Tasto `D`: l'anteprima mostra lo scheletro (colore per ID, tratteggiato se la persona e' in attesa) con un cerchietto sui punti-pennello.
+- **Prova senza webcam**: `?sim=skeleton` = due persone finte (una cammina e muove braccia e gambe, l'altra alza e abbassa una mano) che usano la stessa funzione dei dati reali.
