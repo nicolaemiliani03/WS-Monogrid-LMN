@@ -17,24 +17,38 @@ import { float, vec3, attribute, uniform, clamp, pow, mix, texture, triplanarTex
          positionLocal, positionGeometry, normalGeometry, smoothstep, dot } from 'three/tsl';
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
+import { createSilhouetteSource } from './tracker/silhouette-source.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
-  MAX: 24000,            // frammenti totali (oltre, i piu' vecchi si ritirano)
-  perMeter: 150,         // frammenti per metro di movimento
+  MAX: +new URLSearchParams(location.search).get('max') || 100000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Se gli FPS calano prova ?max=60000
+  perMeter: 300,         // frammenti per metro di movimento (quantita' di pietre: piu' alto = piu' pietre)
   stillRate: 0,          // fermi = non genera
   spread: 0.22,          // larghezza della dorsale (m)
   depth: 0.55,           // spessore in profondita' (m)
   length: [0.05, 0.36],  // lunghezza dei frammenti (m)
-  growTime: [0.7, 2.0],  // crescita (s)
-  delay: [0, 0.35],      // nascita sfalsata (s)
+  growTime: [0.35, 1.0], // crescita (s): breve, cosi' la roccia risponde subito al movimento
+  delay: [0, 0.15],      // nascita sfalsata (s)
+  life: [0, 0],          // DURATA (s) [min, max]: dopo questo tempo il frammento si dissolve. [0, 0] = restano sempre (si sfocano soltanto)
+  speedBoost: 1.5,       // reattivita': piu' il punto e' veloce, piu' roccia per metro (0 = proporzionale solo allo spazio)
   kidsChance: 0.55,
   texScale: 4.0,         // ripetizioni della texture per metro (grana visibile sul frammento)
   frontZ: 0.7,           // piano dei frammenti appena nati (piu' vicino alla camera)
   backDepth: 5.0,        // quanto arretrano al massimo (m)
-  tau: 30,               // tempo caratteristico di arretramento (s): ~metà in 20 s, quasi tutto in 90 s
+  tauN: 25000,            // SFOCATURA PROGRESSIVA: dopo ~tauN pietre nuove generate una pietra e' sfocata a ~63% (piu' alto = si sfoca piu' lentamente)
   blur: 9,               // intensita' della sfocatura sullo sfondo
-  fog: 0.5,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1)
+  fog: 0.2,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1): basso = restano ben visibili anche se sfocati
+  // scheletro delle persone (camera): un pennello per punto importante del corpo
+  skeleton: {
+    joints: { mani: 1.0, piedi: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
+    minVis: 0.5,         // visibilita' minima di un punto (0..1): sotto, il suo pennello si spegne
+    total: 2.5,        // roccia totale per persona: si divide tra i punti attivi (5 pennelli != 5 volte piu' roccia)
+    deadZone: 0.004,     // un punto deve spostarsi di almeno tanti metri per muovere il pennello (toglie il tremolio)
+    useCenter: false,    // pennello al centro della sagoma, come prima
+    centro: 1.0,         // guadagno del pennello al centro
+    bones: false,        // roccia anche lungo le ossa (pennelli a meta' di braccia, gambe, tronco)
+    bonesGain: 0.8,      // roccia totale delle ossa per persona (si divide tra le ossa visibili)
+  },
 };
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (r) => rnd(r[0], r[1]);
@@ -122,7 +136,11 @@ const dead = clamp(uTime.sub(nDeath).div(2.5), 0, 1);
 const life = grow.mul(float(1).sub(dead.mul(dead)));
 
 // livelli: profondita' in funzione dell'eta' (veloce all'inizio, poi sempre piu' lenta)
-const back = float(1).sub(exp(clamp(age, 0, 1e4).negate().div(P.tau)));      // 0 = davanti, 1 = in fondo
+// la sfocatura dipende da QUANTE pietre nuove sono nate dopo questa (non dal tempo): se nessuno si muove non cambia niente
+const uTotal = uniform(0);
+const nSeq = attribute('aSeq', 'float');
+const newer = clamp(uTotal.sub(nSeq), 0, 1e7);
+const back = float(1).sub(exp(newer.negate().div(P.tauN)));                  // 0 = davanti (nitido), 1 = in fondo (sfocato)
 const dBack = back.mul(P.backDepth);
 const kPersp = float(CAM_Z).add(dBack).div(float(CAM_Z));                    // compensa la prospettiva: stessa posizione e dimensione apparenti
 // NB: in Three.js l'instancing e' gia' applicato quando positionNode viene valutato -> positionLocal e' in spazio mondo.
@@ -158,11 +176,14 @@ for (let v = 0; v < VARIANTS; v++) {
     max, cursor: 0, geo, dirty: false,
     T: new Float32Array(max * 3), used: new Uint8Array(max), color: new Float32Array(max * 3),   // T = (nascita, durata, morte)
     O: new Float32Array(max * 3),
+    seq: new Float32Array(max),                                                                // ordine di nascita (numero progressivo)
   };
   for (let i = 0; i < max; i++) { pool.T[i * 3] = 1e9; pool.T[i * 3 + 1] = 1; pool.T[i * 3 + 2] = 1e9; }
   pool.aT = new THREE.InstancedBufferAttribute(pool.T, 3);
   pool.aColor = new THREE.InstancedBufferAttribute(pool.color, 3);
   pool.aO = new THREE.InstancedBufferAttribute(pool.O, 3);
+  pool.aSeq = new THREE.InstancedBufferAttribute(pool.seq, 1);
+  geo.setAttribute('aSeq', pool.aSeq);
   geo.setAttribute('aT', pool.aT); geo.setAttribute('aColor', pool.aColor);
   geo.setAttribute('aO', pool.aO);
   pool.mesh = new THREE.InstancedMesh(geo, mat, max);
@@ -203,8 +224,9 @@ function spawnShard(px, py, pz, dir, length, delay) {
   pool.O[i * 3] = px; pool.O[i * 3 + 1] = py; pool.O[i * 3 + 2] = pz;
   pool.T[i * 3] = sim.time + delay;
   pool.T[i * 3 + 1] = pick(P.growTime) * (0.55 + length * 2.2);
-  pool.T[i * 3 + 2] = 1e9;
+  pool.T[i * 3 + 2] = P.life && P.life[1] > 0 ? sim.time + delay + pick(P.life) : 1e9;   // morte programmata (durata scia)
   pool.used[i] = 1;
+  pool.seq[i] = total;
   pool.color[i * 3] = Math.floor(Math.random() * 3); pool.color[i * 3 + 1] = length; pool.color[i * 3 + 2] = Math.random();
   pool.dirty = true;
   total++;
@@ -244,7 +266,10 @@ function stepBrush(b, dt) {
   const seg = b.pos.distanceTo(b.prev);
   const moved = seg < viewW * 0.8 ? seg : 0;                   // ignora i salti di ingresso
   if (moved > 1e-5) b.tan.subVectors(b.pos, b.prev).multiplyScalar(1 / moved);
-  b.budget += moved * P.perMeter * b.gain + P.stillRate * dt;
+  // reattivita': piu' il punto e' veloce, piu' roccia per metro (velocita' di riferimento = un quarto di schermo al secondo)
+  const speed = dt > 0 ? moved / dt : 0;
+  const boost = 1 + P.speedBoost * Math.min(speed / (viewW * 0.25), 3);
+  b.budget += moved * P.perMeter * b.gain * boost + P.stillRate * dt;
   let guard = 0;
   while (b.budget >= 1 && guard++ < 260) {
     b.budget -= 1;
@@ -256,18 +281,29 @@ function stepBrush(b, dt) {
   b.prev.copy(b.pos);
 }
 
+let sweepAt = 0;
 function stepSim(dt) {
   sim.time += dt;
+  // libera gli slot dei frammenti gia' dissolti (la dissolvenza dura 2.5 s) per riusarli
+  if (sim.time >= sweepAt) {
+    sweepAt = sim.time + 0.5;
+    for (const p of pools) {
+      for (let i = 0; i < p.max; i++) {
+        if (p.used[i] && p.T[i * 3 + 2] + 2.5 < sim.time) { p.used[i] = 0; p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; p.dirty = true; }
+      }
+    }
+  }
   for (const b of sim.brushes.values()) if (b.active) stepBrush(b, dt);
   for (const p of pools) if (p.dirty) {
     p.mesh.instanceMatrix.needsUpdate = true;
-    p.aT.needsUpdate = p.aColor.needsUpdate = p.aO.needsUpdate = true;
+    p.aT.needsUpdate = p.aColor.needsUpdate = p.aO.needsUpdate = p.aSeq.needsUpdate = true;
     p.dirty = false;
   }
   uTime.value = sim.time;
+  uTotal.value = total;
 }
 function resetSim() {
-  sim.time = 0; total = 0; sim.brushes.clear();
+  sim.time = 0; sweepAt = 0; total = 0; sim.brushes.clear();
   for (const p of pools) { for (let i = 0; i < p.max; i++) { p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; } p.used.fill(0); p.cursor = 0; p.aT.needsUpdate = true; }
 }
 
@@ -282,6 +318,13 @@ function setBrush(id, p, gain = 1) {
   const b = brush(id);
   if (p) { b.pos.copy(p); b.active = true; b.gain = gain; }
   else { b.active = false; b.prev = null; }
+}
+// pennello di un punto dello scheletro: segue il punto solo se si sposta oltre la zona morta (niente tremolio da fermo)
+function setJoint(id, p, gain) {
+  const b = brush(id);
+  if (!b.active) { b.pos.copy(p); b.prev = null; }
+  else if (b.pos.distanceTo(p) > P.skeleton.deadZone) b.pos.copy(p);
+  b.active = true; b.gain = gain;
 }
 let last = { x: 0.5, y: 0.5 };
 let interacted = false;
@@ -322,6 +365,178 @@ window.rockGrowth = {
   reset: resetSim, params: P, sim, pools, camera, get total() { return total; },
 };
 addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
+
+// ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)
+// Ogni persona inquadrata = uno SCHELETRO (33 punti di MediaPipe, specchiati, 0..1): ogni punto importante
+// (mani, piedi, busto) guida un pennello con ID stabile 'p<ID>:<nome>'.
+// Si attiva con il pulsante in basso a sinistra, col tasto C, oppure aprendo la pagina con ?cam=1. Tasto D = anteprima.
+const camVideo = document.createElement('video');
+camVideo.muted = true; camVideo.playsInline = true;
+const dbg = document.createElement('canvas');
+dbg.width = 224; dbg.height = 168;
+Object.assign(dbg.style, { position: 'fixed', left: '16px', top: 'auto', right: 'auto', bottom: '16px', width: '224px', height: '168px', zIndex: 5,
+  borderRadius: '8px', background: '#000a', display: 'none', pointerEvents: 'none', transform: 'none' });
+dbg.style.position = 'fixed';
+document.body.append(dbg);
+const dctx = dbg.getContext('2d');
+const camBtn = document.createElement('button');
+camBtn.textContent = 'Attiva camera';
+Object.assign(camBtn.style, { position: 'fixed', left: '16px', bottom: '16px', zIndex: 6, font: '500 13px "Helvetica Neue", Arial, sans-serif',
+  padding: '9px 16px', border: '1px solid #2b2f30', borderRadius: '999px', background: 'rgba(255,255,255,.7)', color: '#2b2f30', cursor: 'pointer' });
+document.body.append(camBtn);
+
+// Punti dello scheletro che guidano un pennello (numeri = landmark di MediaPipe). g = gruppo del guadagno in P.skeleton.joints
+const JOINTS = [
+  { n: 'mano15', g: 'mani', pts: [15] },         // polsi
+  { n: 'mano16', g: 'mani', pts: [16] },
+  { n: 'piede27', g: 'piedi', pts: [27] },       // caviglie
+  { n: 'piede28', g: 'piedi', pts: [28] },
+  { n: 'busto', g: 'busto', pts: [11, 12, 23, 24] }, // centro del busto: punto medio tra spalle e anche
+];
+// "ossa" (coppie di punti): solo il contorno del busto (spalle e anche). Testa, braccia e gambe non vengono lette.
+const BONES = [[11, 12], [12, 24], [24, 23], [23, 11]];
+// linee disegnate nell'anteprima: solo il contorno del busto (mani e piedi sono punti)
+const DRAW_BONES = BONES;
+const idColor = (id) => `hsl(${(id * 67) % 360} 90% 65%)`;
+// media dei punti (se uno non e' abbastanza visibile -> null)
+function skPoint(sk, idx, minVis) {
+  let x = 0, y = 0;
+  for (const i of idx) { const q = sk[i]; if (!q || q.v < minVis) return null; x += q.x; y += q.y; }
+  return { x: x / idx.length, y: y / idx.length };
+}
+
+let camSeen = new Set();
+function onSilhouettes(list) {
+  touch();
+  camSeen.clear();
+  const K = P.skeleton;
+  for (const s of list) {
+    const pid = 'p' + s.id;
+    // bersagli di questa persona: { id, pos, w } (w = peso del punto); poi la roccia si divide tra i punti attivi
+    const targets = [], known = [];
+    if (K.useCenter) known.push(pid + ':centro');
+    for (const j of JOINTS) known.push(pid + ':' + j.n);
+    const sk = s.skeleton;
+    if (!s.waiting && sk) {                                    // coperta da un'altra persona: non spinge
+      for (const j of JOINTS) {
+        const w = K.joints[j.g] || 0, q = skPoint(sk, j.pts, K.minVis);
+        if (q && w > 0) targets.push({ id: pid + ':' + j.n, pos: ndcToWorld(q.x, q.y), w, bone: false });
+      }
+      if (K.bones) {
+        for (const [a, b] of BONES) {
+          const q = skPoint(sk, [a, b], K.minVis), id = pid + ':o' + a + '-' + b;
+          known.push(id);
+          if (q) targets.push({ id, pos: ndcToWorld(q.x, q.y), w: 1, bone: true });
+        }
+      }
+    }
+    const nJ = targets.filter((t) => !t.bone).length, nB = targets.length - nJ;
+    for (const t of targets) {
+      const gain = t.bone ? K.total * K.bonesGain / nB : K.total * t.w / nJ;
+      setJoint(t.id, t.pos, gain);
+    }
+    if (K.useCenter) {
+      const id = pid + ':centro';
+      if (!s.waiting) setBrush(id, ndcToWorld(s.centroid.x, s.centroid.y), K.centro); else setBrush(id, null);
+    }
+    const on = new Set(targets.map((t) => t.id));
+    for (const id of known) { camSeen.add(id); if (!on.has(id) && !id.endsWith(':centro')) setBrush(id, null); }
+  }
+  // pulizia: persone sparite (e vecchi pennelli 'p...' senza ':')
+  for (const id of [...sim.brushes.keys()]) if (id.startsWith('p') && !camSeen.has(id)) sim.brushes.delete(id);
+  drawPreview(list);
+}
+// anteprima: scheletro (linee tra i punti connessi + cerchietti sui punti-pennello), colore per ID; tratteggiato se in attesa
+function drawPreview(list) {
+  const W = dbg.width, H = dbg.height;
+  dctx.clearRect(0, 0, W, H);
+  dctx.fillStyle = 'rgba(0,0,0,.45)'; dctx.fillRect(0, 0, W, H);
+  const K = P.skeleton;
+  for (const s of list) {
+    const sk = s.skeleton, col = idColor(s.id);
+    dctx.strokeStyle = col; dctx.fillStyle = col; dctx.lineWidth = 2;
+    dctx.globalAlpha = s.waiting ? 0.45 : 1;
+    dctx.setLineDash(s.waiting ? [4, 4] : []);
+    if (sk) {
+      dctx.beginPath();
+      for (const [a, b] of DRAW_BONES) {
+        if (!sk[a] || !sk[b] || sk[a].v < K.minVis || sk[b].v < K.minVis) continue;
+        dctx.moveTo(sk[a].x * W, sk[a].y * H); dctx.lineTo(sk[b].x * W, sk[b].y * H);
+      }
+      dctx.stroke();
+      for (const j of JOINTS) {
+        if (!(K.joints[j.g] > 0)) continue;
+        const q = skPoint(sk, j.pts, K.minVis);
+        if (!q) continue;
+        dctx.beginPath(); dctx.arc(q.x * W, q.y * H, 4, 0, 7); dctx.fill();
+      }
+    }
+    dctx.setLineDash([]); dctx.globalAlpha = 1;
+    dctx.fillStyle = '#fff'; dctx.font = '11px sans-serif';
+    dctx.fillText('#' + s.id + (s.waiting ? ' (attesa)' : ''), s.bbox.x * W + 3, Math.max(11, s.bbox.y * H - 3));
+  }
+}
+const cam = createSilhouetteSource(onSilhouettes);
+cam.params.showVideo = false;
+async function startCam() {
+  camBtn.textContent = 'Caricamento…'; camBtn.disabled = true;
+  await cam.start(camVideo);
+  if (cam.status.value === 'running') { camBtn.style.display = 'none'; dbg.style.display = 'block'; }
+  else { camBtn.disabled = false; camBtn.textContent = cam.errorMessage.value || 'Riprova camera'; }
+}
+camBtn.addEventListener('click', startCam);
+addEventListener('keydown', (e) => {
+  if (e.key === 'c') startCam();
+  if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
+});
+window.silhouetteCam = cam;
+const qs = new URLSearchParams(location.search);
+if (qs.get('cam') === '1') startCam();
+
+// ?sim=skeleton: due persone finte con scheletro a 33 punti, senza webcam. Alimenta la STESSA onSilhouettes dei dati reali.
+// A cammina avanti e indietro muovendo braccia e gambe; B resta ferma e alza e abbassa una mano (e ogni tanto "si siede": piedi non visibili).
+function fakePose(cx, cy, S, arm, leg, handUp, feetVis) {
+  const X = 0.75;                                        // proporzione del fotogramma 4:3
+  const P33 = Array.from({ length: 33 }, () => ({ x: 0, y: 0, v: 1 }));
+  const put = (i, rx, ry, v = 1) => { P33[i] = { x: cx + rx * S * X, y: cy + ry * S, v }; };
+  const limb = (sx, sy, a1, a2, l1, l2) => {                // angolo dalla verticale (0 = giu', pi = su)
+    const ex = sx + Math.sin(a1) * l1, ey = sy + Math.cos(a1) * l1;
+    return [ex, ey, ex + Math.sin(a1 + a2) * l2, ey + Math.cos(a1 + a2) * l2];
+  };
+  put(0, 0, -0.42);
+  [[1, -.012, -.425], [2, -.025, -.425], [3, -.038, -.42], [4, .012, -.425], [5, .025, -.425], [6, .038, -.42],
+   [7, -.055, -.405], [8, .055, -.405], [9, -.012, -.38], [10, .012, -.38]].forEach(([i, x, y]) => put(i, x, y));
+  put(11, -0.1, -0.3); put(12, 0.1, -0.3); put(23, -0.07, 0); put(24, 0.07, 0);
+  const aL = limb(-0.1, -0.3, arm[0], 0.25, 0.17, 0.16), aR = limb(0.1, -0.3, handUp ? Math.PI * handUp : arm[1], 0.25, 0.17, 0.16);
+  put(13, aL[0], aL[1]); put(15, aL[2], aL[3]); put(14, aR[0], aR[1]); put(16, aR[2], aR[3]);
+  put(17, aL[2] - .01, aL[3] + .02); put(19, aL[2], aL[3] + .03); put(18, aR[2] + .01, aR[3] + (handUp ? -.02 : .02)); put(20, aR[2], aR[3] + (handUp ? -.03 : .03));
+  put(21, aL[2] + .01, aL[3] + .02); put(22, aR[2] - .01, aR[3] + .02);
+  const lL = limb(-0.07, 0, leg[0], -0.2, 0.25, 0.23), lR = limb(0.07, 0, leg[1], -0.2, 0.25, 0.23);
+  put(25, lL[0], lL[1]); put(27, lL[2], lL[3], feetVis); put(26, lR[0], lR[1]); put(28, lR[2], lR[3], feetVis);
+  put(29, lL[2], lL[3] + .02, feetVis); put(31, lL[2] + .03, lL[3] + .03, feetVis);
+  put(30, lR[2], lR[3] + .02, feetVis); put(32, lR[2] + .03, lR[3] + .03, feetVis);
+  return P33;
+}
+function fakeSilhouette(id, sk, waiting) {
+  let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+  for (const q of sk) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
+  const c = skPoint(sk, [11, 12, 23, 24], 0);
+  return { id, waiting, skeleton: sk, centroid: c, bbox: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } };
+}
+if (qs.get('sim') === 'skeleton') {
+  camBtn.style.display = 'none'; dbg.style.display = 'block';
+  const t0 = performance.now();
+  setInterval(() => {
+    const t = (performance.now() - t0) / 1000;
+    const ph = t * 4.2;
+    const a = fakePose(0.5 + 0.3 * Math.sin(t * 0.35), 0.5 + 0.02 * Math.abs(Math.sin(ph)), 0.7,
+      [0.45 * Math.sin(ph), -0.45 * Math.sin(ph)], [-0.4 * Math.sin(ph), 0.4 * Math.sin(ph)], 0, 1);
+    const up = 0.5 + 0.5 * Math.sin(t * 1.3);               // 0 = mano giu', 1 = mano su
+    const bVis = (t % 16) > 11 ? 0.15 : 1;                  // ogni tanto i piedi spariscono
+    const b = fakePose(0.78 + 0.02 * Math.sin(t * 0.5), 0.5, 0.7, [0.05, 0], [0.04, -0.04], 0.15 + 0.8 * up, bVis);
+    onSilhouettes([fakeSilhouette(1, a, false), fakeSilhouette(2, b, (t % 30) > 26)]);
+  }, 33);
+}
 
 // ------------------------------------------------------------------ intro: un cursore "fantasma" disegna il primo tratto
 const ghost = brush('ghost');
