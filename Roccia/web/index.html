@@ -19,6 +19,9 @@
   .vignette { position: fixed; inset: 0; z-index: 1; pointer-events: none; background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 55%, rgba(0,0,0,.35) 100%); }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 
+  .hud { position: fixed; top: 28px; right: 36px; z-index: 2; pointer-events: none; display: grid; grid-template-columns: auto auto; gap: 6px 36px; align-items: baseline; font: 700 clamp(20px, 3vw, 40px)/1.1 "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: -.01em; text-transform: uppercase; }
+  .hud b { color: #00ff1a; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .hud span { color: #fff; }
   #fallback { display: none; position: fixed; inset: 0; place-items: center; text-align: center; padding: 40px; z-index: 3; }
   @media (max-width: 640px) { header { left: 20px; right: 20px; } .hero { left: 20px; bottom: 28px; } .hint { display: none; } }
 </style>
@@ -34,6 +37,7 @@
 </head>
 <body>
 <div class="vignette"></div>
+<div class="hud"><span>Users</span><b id="hudUsers">0</b><span>Counter</span><b id="hudCount">0</b></div>
 <div id="fallback"><p>Questo browser non supporta WebGPU né WebGL2.</p></div>
 <script type="module" src="./main.js"></script>
 </body>
