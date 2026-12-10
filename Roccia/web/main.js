@@ -64,7 +64,7 @@ renderer.toneMappingExposure = 1.0;
 document.body.prepend(renderer.domElement);
 try { await renderer.init(); } catch (e) { document.getElementById('fallback').style.display = 'grid'; throw e; }
 
-const BG = new THREE.Color('#d6d9da');
+const BG = new THREE.Color('#000000');   // sfondo nero (prima era grigio chiaro #d6d9da)
 const scene = new THREE.Scene();
 scene.background = BG;
 const camera = new THREE.PerspectiveCamera(14, innerWidth / innerHeight, 1, 80);
@@ -382,7 +382,7 @@ const dctx = dbg.getContext('2d');
 const camBtn = document.createElement('button');
 camBtn.textContent = 'Attiva camera';
 Object.assign(camBtn.style, { position: 'fixed', left: '16px', bottom: '16px', zIndex: 6, font: '500 13px "Helvetica Neue", Arial, sans-serif',
-  padding: '9px 16px', border: '1px solid #2b2f30', borderRadius: '999px', background: 'rgba(255,255,255,.7)', color: '#2b2f30', cursor: 'pointer' });
+  padding: '9px 16px', border: '1px solid #55595a', borderRadius: '999px', background: 'rgba(20,20,20,.75)', color: '#e6e6e6', cursor: 'pointer' });
 document.body.append(camBtn);
 
 // Punti dello scheletro che guidano un pennello (numeri = landmark di MediaPipe). g = gruppo del guadagno in P.skeleton.joints
