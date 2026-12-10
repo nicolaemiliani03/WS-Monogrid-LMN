@@ -29,3 +29,6 @@ Tasto `D` = mostra/nascondi l'anteprima delle sagome. Il mouse continua a funzio
 
 - **Durata della scia**: `window.rockGrowth.params.life` = `[min, max]` secondi (default `[8, 14]`); dopo questo tempo il frammento si dissolve e libera il posto. `0` = non svanisce mai. `tau` regola quanto in fretta arretra.
 - **Reattivita**: `speedBoost` (piu veloce e il punto, piu roccia per metro), `growTime` e `delay` brevi (la roccia risponde subito), `skeleton.total` (roccia per persona) e `skeleton.deadZone` (piu piccola = reagisce ai movimenti piu piccoli).
+
+- **Pietre possibili**: `MAX` = 60000 (apri la pagina con `?max=100000` per provarne di piu, se la scheda grafica regge). Oltre il massimo le piu vecchie fanno posto alle nuove.
+- **Sfocatura progressiva**: una pietra si sfoca man mano che ne nascono di nuove dopo di lei (non col tempo): se nessuno si muove, non cambia niente. `tauN` (default 5000) = dopo circa tante pietre nuove e sfocata al 63%. Le pietre non svaniscono (`life: [0, 0]`) e restano visibili (`fog` 0.2).

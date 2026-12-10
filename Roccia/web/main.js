@@ -21,7 +21,7 @@ import { createSilhouetteSource } from './tracker/silhouette-source.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
-  MAX: 24000,            // frammenti totali (oltre, i piu' vecchi si ritirano)
+  MAX: +new URLSearchParams(location.search).get('max') || 60000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Prova ?max=100000 se la scheda grafica regge
   perMeter: 150,         // frammenti per metro di movimento
   stillRate: 0,          // fermi = non genera
   spread: 0.22,          // larghezza della dorsale (m)
@@ -29,15 +29,15 @@ const P = {
   length: [0.05, 0.36],  // lunghezza dei frammenti (m)
   growTime: [0.35, 1.0], // crescita (s): breve, cosi' la roccia risponde subito al movimento
   delay: [0, 0.15],      // nascita sfalsata (s)
-  life: [8, 14],         // DURATA DELLA SCIA (s): dopo questo tempo il frammento si dissolve (0 = non svanisce mai)
+  life: [0, 0],          // DURATA (s) [min, max]: dopo questo tempo il frammento si dissolve. [0, 0] = restano sempre (si sfocano soltanto)
   speedBoost: 1.5,       // reattivita': piu' il punto e' veloce, piu' roccia per metro (0 = proporzionale solo allo spazio)
   kidsChance: 0.55,
   texScale: 4.0,         // ripetizioni della texture per metro (grana visibile sul frammento)
   frontZ: 0.7,           // piano dei frammenti appena nati (piu' vicino alla camera)
   backDepth: 5.0,        // quanto arretrano al massimo (m)
-  tau: 10,               // tempo caratteristico di arretramento (s): con scia breve arretra e sfuma mentre svanisce
+  tauN: 5000,            // SFOCATURA PROGRESSIVA: dopo ~tauN pietre nuove generate una pietra e' sfocata a ~63% (piu' alto = si sfoca piu' lentamente)
   blur: 9,               // intensita' della sfocatura sullo sfondo
-  fog: 0.5,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1)
+  fog: 0.2,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1): basso = restano ben visibili anche se sfocati
   // scheletro delle persone (camera): un pennello per punto importante del corpo
   skeleton: {
     joints: { mani: 1.0, piedi: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
@@ -136,7 +136,11 @@ const dead = clamp(uTime.sub(nDeath).div(2.5), 0, 1);
 const life = grow.mul(float(1).sub(dead.mul(dead)));
 
 // livelli: profondita' in funzione dell'eta' (veloce all'inizio, poi sempre piu' lenta)
-const back = float(1).sub(exp(clamp(age, 0, 1e4).negate().div(P.tau)));      // 0 = davanti, 1 = in fondo
+// la sfocatura dipende da QUANTE pietre nuove sono nate dopo questa (non dal tempo): se nessuno si muove non cambia niente
+const uTotal = uniform(0);
+const nSeq = attribute('aSeq', 'float');
+const newer = clamp(uTotal.sub(nSeq), 0, 1e7);
+const back = float(1).sub(exp(newer.negate().div(P.tauN)));                  // 0 = davanti (nitido), 1 = in fondo (sfocato)
 const dBack = back.mul(P.backDepth);
 const kPersp = float(CAM_Z).add(dBack).div(float(CAM_Z));                    // compensa la prospettiva: stessa posizione e dimensione apparenti
 // NB: in Three.js l'instancing e' gia' applicato quando positionNode viene valutato -> positionLocal e' in spazio mondo.
@@ -172,11 +176,14 @@ for (let v = 0; v < VARIANTS; v++) {
     max, cursor: 0, geo, dirty: false,
     T: new Float32Array(max * 3), used: new Uint8Array(max), color: new Float32Array(max * 3),   // T = (nascita, durata, morte)
     O: new Float32Array(max * 3),
+    seq: new Float32Array(max),                                                                // ordine di nascita (numero progressivo)
   };
   for (let i = 0; i < max; i++) { pool.T[i * 3] = 1e9; pool.T[i * 3 + 1] = 1; pool.T[i * 3 + 2] = 1e9; }
   pool.aT = new THREE.InstancedBufferAttribute(pool.T, 3);
   pool.aColor = new THREE.InstancedBufferAttribute(pool.color, 3);
   pool.aO = new THREE.InstancedBufferAttribute(pool.O, 3);
+  pool.aSeq = new THREE.InstancedBufferAttribute(pool.seq, 1);
+  geo.setAttribute('aSeq', pool.aSeq);
   geo.setAttribute('aT', pool.aT); geo.setAttribute('aColor', pool.aColor);
   geo.setAttribute('aO', pool.aO);
   pool.mesh = new THREE.InstancedMesh(geo, mat, max);
@@ -219,6 +226,7 @@ function spawnShard(px, py, pz, dir, length, delay) {
   pool.T[i * 3 + 1] = pick(P.growTime) * (0.55 + length * 2.2);
   pool.T[i * 3 + 2] = P.life && P.life[1] > 0 ? sim.time + delay + pick(P.life) : 1e9;   // morte programmata (durata scia)
   pool.used[i] = 1;
+  pool.seq[i] = total;
   pool.color[i * 3] = Math.floor(Math.random() * 3); pool.color[i * 3 + 1] = length; pool.color[i * 3 + 2] = Math.random();
   pool.dirty = true;
   total++;
@@ -288,10 +296,11 @@ function stepSim(dt) {
   for (const b of sim.brushes.values()) if (b.active) stepBrush(b, dt);
   for (const p of pools) if (p.dirty) {
     p.mesh.instanceMatrix.needsUpdate = true;
-    p.aT.needsUpdate = p.aColor.needsUpdate = p.aO.needsUpdate = true;
+    p.aT.needsUpdate = p.aColor.needsUpdate = p.aO.needsUpdate = p.aSeq.needsUpdate = true;
     p.dirty = false;
   }
   uTime.value = sim.time;
+  uTotal.value = total;
 }
 function resetSim() {
   sim.time = 0; sweepAt = 0; total = 0; sim.brushes.clear();
