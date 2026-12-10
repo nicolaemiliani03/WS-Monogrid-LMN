@@ -1,5 +1,5 @@
 // Silhouette Tracker (da branch silhouette-tracker) portato in JavaScript puro, senza Vue:
-// webcam -> MediaPipe Pose Landmarker -> sagome con ID stabile { id, centroid, bbox, mask }.
+// webcam -> MediaPipe Pose Landmarker -> sagome con ID stabile { id, centroid, bbox, mask, skeleton }.
 // createSilhouetteSource(onFrame) chiama onFrame(lista) a ogni fotogramma elaborato.
 // Coordinate normalizzate 0-1, gia' specchiate. waiting:true = persona coperta (posizione prevista).
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision'
@@ -283,6 +283,8 @@ function analyzePoses(result, masks, frame) {
     found.push({
       id: ids[i],
       center: { x: dets[i].cx, y: dets[i].cy },
+      // scheletro: 33 punti del corpo, x gia' specchiata (1 - x), y 0..1, v = visibilita'
+      skeleton: poses[i].map((l) => ({ x: 1 - l.x, y: l.y, v: l.visibility !== undefined ? l.visibility : 1 })),
       mask: { width: GW, height: GH, data: o.data },
       centroid: { x: 1 - o.sx / o.n / GW, y: o.sy / o.n / GH },
       bbox: {
@@ -318,6 +320,7 @@ function buildList(found) {
       mask: fade > 0 ? h.item.mask : null,
       bbox: { ...h.item.bbox, x: h.item.bbox.x + dx, y: h.item.bbox.y + dy },
       centroid: { x: h.item.centroid.x + dx, y: h.item.centroid.y + dy },
+      skeleton: h.item.skeleton.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),   // stesso spostamento
     })
   }
   return list

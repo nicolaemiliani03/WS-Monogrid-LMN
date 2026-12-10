@@ -36,6 +36,17 @@ const P = {
   tau: 30,               // tempo caratteristico di arretramento (s): ~metà in 20 s, quasi tutto in 90 s
   blur: 9,               // intensita' della sfocatura sullo sfondo
   fog: 0.5,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1)
+  // scheletro delle persone (camera): un pennello per punto importante del corpo
+  skeleton: {
+    joints: { testa: 0.6, mani: 1.0, piedi: 1.0, bacino: 0.8 },   // guadagno per gruppo di punti (0 = spento)
+    minVis: 0.5,         // visibilita' minima di un punto (0..1): sotto, il suo pennello si spegne
+    total: 0.4,        // roccia totale per persona: si divide tra i punti attivi (6 pennelli != 6 volte piu' roccia)
+    deadZone: 0.012,     // un punto deve spostarsi di almeno tanti metri per muovere il pennello (toglie il tremolio)
+    useCenter: false,    // pennello al centro della sagoma, come prima
+    centro: 1.0,         // guadagno del pennello al centro
+    bones: false,        // roccia anche lungo le ossa (pennelli a meta' di braccia, gambe, tronco)
+    bonesGain: 0.8,      // roccia totale delle ossa per persona (si divide tra le ossa visibili)
+  },
 };
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (r) => rnd(r[0], r[1]);
@@ -284,6 +295,13 @@ function setBrush(id, p, gain = 1) {
   if (p) { b.pos.copy(p); b.active = true; b.gain = gain; }
   else { b.active = false; b.prev = null; }
 }
+// pennello di un punto dello scheletro: segue il punto solo se si sposta oltre la zona morta (niente tremolio da fermo)
+function setJoint(id, p, gain) {
+  const b = brush(id);
+  if (!b.active) { b.pos.copy(p); b.prev = null; }
+  else if (b.pos.distanceTo(p) > P.skeleton.deadZone) b.pos.copy(p);
+  b.active = true; b.gain = gain;
+}
 let last = { x: 0.5, y: 0.5 };
 let interacted = false;
 const touch = () => { if (!interacted) { interacted = true; document.body.classList.add('touched'); sim.brushes.delete('ghost'); } };
@@ -325,7 +343,8 @@ window.rockGrowth = {
 addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
 
 // ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)
-// Ogni persona inquadrata = una dorsale: il suo centro (specchiato, 0..1) guida un pennello con ID stabile.
+// Ogni persona inquadrata = uno SCHELETRO (33 punti di MediaPipe, specchiati, 0..1): ogni punto importante
+// (testa, mani, piedi, bacino) guida un pennello con ID stabile 'p<ID>:<nome>'.
 // Si attiva con il pulsante in basso a sinistra, col tasto C, oppure aprendo la pagina con ?cam=1. Tasto D = anteprima.
 const camVideo = document.createElement('video');
 camVideo.muted = true; camVideo.playsInline = true;
@@ -342,25 +361,96 @@ Object.assign(camBtn.style, { position: 'fixed', left: '16px', bottom: '16px', z
   padding: '9px 16px', border: '1px solid #2b2f30', borderRadius: '999px', background: 'rgba(255,255,255,.7)', color: '#2b2f30', cursor: 'pointer' });
 document.body.append(camBtn);
 
+// Punti dello scheletro che guidano un pennello (numeri = landmark di MediaPipe). g = gruppo del guadagno in P.skeleton.joints
+const JOINTS = [
+  { n: 'testa', g: 'testa', pts: [0] },          // naso
+  { n: 'mano15', g: 'mani', pts: [15] },         // polsi
+  { n: 'mano16', g: 'mani', pts: [16] },
+  { n: 'piede27', g: 'piedi', pts: [27] },       // caviglie
+  { n: 'piede28', g: 'piedi', pts: [28] },
+  { n: 'bacino', g: 'bacino', pts: [23, 24] },   // punto medio tra le anche
+];
+// ossa (coppie di punti): braccia, gambe, tronco
+const BONES = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28], [11, 12], [11, 23], [12, 24], [23, 24]];
+// linee disegnate nell'anteprima (ossa + mani e piedi)
+const DRAW_BONES = [...BONES, [15, 17], [15, 19], [16, 18], [16, 20], [27, 29], [29, 31], [28, 30], [30, 32], [0, 11], [0, 12]];
+const idColor = (id) => `hsl(${(id * 67) % 360} 90% 65%)`;
+// media dei punti (se uno non e' abbastanza visibile -> null)
+function skPoint(sk, idx, minVis) {
+  let x = 0, y = 0;
+  for (const i of idx) { const q = sk[i]; if (!q || q.v < minVis) return null; x += q.x; y += q.y; }
+  return { x: x / idx.length, y: y / idx.length };
+}
+
 let camSeen = new Set();
 function onSilhouettes(list) {
   touch();
   camSeen.clear();
+  const K = P.skeleton;
   for (const s of list) {
-    if (s.waiting) continue;                                   // coperta da un'altra persona: non spinge
-    const id = 'p' + s.id;
-    setBrush(id, ndcToWorld(s.centroid.x, s.centroid.y), 1);
-    camSeen.add(id);
+    const pid = 'p' + s.id;
+    // bersagli di questa persona: { id, pos, w } (w = peso del punto); poi la roccia si divide tra i punti attivi
+    const targets = [], known = [];
+    if (K.useCenter) known.push(pid + ':centro');
+    for (const j of JOINTS) known.push(pid + ':' + j.n);
+    const sk = s.skeleton;
+    if (!s.waiting && sk) {                                    // coperta da un'altra persona: non spinge
+      for (const j of JOINTS) {
+        const w = K.joints[j.g] || 0, q = skPoint(sk, j.pts, K.minVis);
+        if (q && w > 0) targets.push({ id: pid + ':' + j.n, pos: ndcToWorld(q.x, q.y), w, bone: false });
+      }
+      if (K.bones) {
+        for (const [a, b] of BONES) {
+          const q = skPoint(sk, [a, b], K.minVis), id = pid + ':o' + a + '-' + b;
+          known.push(id);
+          if (q) targets.push({ id, pos: ndcToWorld(q.x, q.y), w: 1, bone: true });
+        }
+      }
+    }
+    const nJ = targets.filter((t) => !t.bone).length, nB = targets.length - nJ;
+    for (const t of targets) {
+      const gain = t.bone ? K.total * K.bonesGain / nB : K.total * t.w / nJ;
+      setJoint(t.id, t.pos, gain);
+    }
+    if (K.useCenter) {
+      const id = pid + ':centro';
+      if (!s.waiting) setBrush(id, ndcToWorld(s.centroid.x, s.centroid.y), K.centro); else setBrush(id, null);
+    }
+    const on = new Set(targets.map((t) => t.id));
+    for (const id of known) { camSeen.add(id); if (!on.has(id) && !id.endsWith(':centro')) setBrush(id, null); }
   }
-  for (const id of [...sim.brushes.keys()]) if (id.startsWith('p') && !camSeen.has(id)) setBrush(id, null);
-  // anteprima: sagome e rettangoli
-  dctx.clearRect(0, 0, dbg.width, dbg.height);
-  dctx.fillStyle = 'rgba(0,0,0,.45)'; dctx.fillRect(0, 0, dbg.width, dbg.height);
+  // pulizia: persone sparite (e vecchi pennelli 'p...' senza ':')
+  for (const id of [...sim.brushes.keys()]) if (id.startsWith('p') && !camSeen.has(id)) sim.brushes.delete(id);
+  drawPreview(list);
+}
+// anteprima: scheletro (linee tra i punti connessi + cerchietti sui punti-pennello), colore per ID; tratteggiato se in attesa
+function drawPreview(list) {
+  const W = dbg.width, H = dbg.height;
+  dctx.clearRect(0, 0, W, H);
+  dctx.fillStyle = 'rgba(0,0,0,.45)'; dctx.fillRect(0, 0, W, H);
+  const K = P.skeleton;
   for (const s of list) {
-    dctx.strokeStyle = s.waiting ? '#ff9' : '#7df';
-    dctx.strokeRect(s.bbox.x * dbg.width, s.bbox.y * dbg.height, s.bbox.w * dbg.width, s.bbox.h * dbg.height);
-    dctx.fillStyle = '#fff'; dctx.fillText('#' + s.id, s.bbox.x * dbg.width + 3, s.bbox.y * dbg.height + 11);
-    dctx.beginPath(); dctx.arc(s.centroid.x * dbg.width, s.centroid.y * dbg.height, 3, 0, 7); dctx.fill();
+    const sk = s.skeleton, col = idColor(s.id);
+    dctx.strokeStyle = col; dctx.fillStyle = col; dctx.lineWidth = 2;
+    dctx.globalAlpha = s.waiting ? 0.45 : 1;
+    dctx.setLineDash(s.waiting ? [4, 4] : []);
+    if (sk) {
+      dctx.beginPath();
+      for (const [a, b] of DRAW_BONES) {
+        if (!sk[a] || !sk[b] || sk[a].v < K.minVis || sk[b].v < K.minVis) continue;
+        dctx.moveTo(sk[a].x * W, sk[a].y * H); dctx.lineTo(sk[b].x * W, sk[b].y * H);
+      }
+      dctx.stroke();
+      for (const j of JOINTS) {
+        if (!(K.joints[j.g] > 0)) continue;
+        const q = skPoint(sk, j.pts, K.minVis);
+        if (!q) continue;
+        dctx.beginPath(); dctx.arc(q.x * W, q.y * H, 4, 0, 7); dctx.fill();
+      }
+    }
+    dctx.setLineDash([]); dctx.globalAlpha = 1;
+    dctx.fillStyle = '#fff'; dctx.font = '11px sans-serif';
+    dctx.fillText('#' + s.id + (s.waiting ? ' (attesa)' : ''), s.bbox.x * W + 3, Math.max(11, s.bbox.y * H - 3));
   }
 }
 const cam = createSilhouetteSource(onSilhouettes);
@@ -377,7 +467,53 @@ addEventListener('keydown', (e) => {
   if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
 });
 window.silhouetteCam = cam;
-if (new URLSearchParams(location.search).get('cam') === '1') startCam();
+const qs = new URLSearchParams(location.search);
+if (qs.get('cam') === '1') startCam();
+
+// ?sim=skeleton: due persone finte con scheletro a 33 punti, senza webcam. Alimenta la STESSA onSilhouettes dei dati reali.
+// A cammina avanti e indietro muovendo braccia e gambe; B resta ferma e alza e abbassa una mano (e ogni tanto "si siede": piedi non visibili).
+function fakePose(cx, cy, S, arm, leg, handUp, feetVis) {
+  const X = 0.75;                                        // proporzione del fotogramma 4:3
+  const P33 = Array.from({ length: 33 }, () => ({ x: 0, y: 0, v: 1 }));
+  const put = (i, rx, ry, v = 1) => { P33[i] = { x: cx + rx * S * X, y: cy + ry * S, v }; };
+  const limb = (sx, sy, a1, a2, l1, l2) => {                // angolo dalla verticale (0 = giu', pi = su)
+    const ex = sx + Math.sin(a1) * l1, ey = sy + Math.cos(a1) * l1;
+    return [ex, ey, ex + Math.sin(a1 + a2) * l2, ey + Math.cos(a1 + a2) * l2];
+  };
+  put(0, 0, -0.42);
+  [[1, -.012, -.425], [2, -.025, -.425], [3, -.038, -.42], [4, .012, -.425], [5, .025, -.425], [6, .038, -.42],
+   [7, -.055, -.405], [8, .055, -.405], [9, -.012, -.38], [10, .012, -.38]].forEach(([i, x, y]) => put(i, x, y));
+  put(11, -0.1, -0.3); put(12, 0.1, -0.3); put(23, -0.07, 0); put(24, 0.07, 0);
+  const aL = limb(-0.1, -0.3, arm[0], 0.25, 0.17, 0.16), aR = limb(0.1, -0.3, handUp ? Math.PI * handUp : arm[1], 0.25, 0.17, 0.16);
+  put(13, aL[0], aL[1]); put(15, aL[2], aL[3]); put(14, aR[0], aR[1]); put(16, aR[2], aR[3]);
+  put(17, aL[2] - .01, aL[3] + .02); put(19, aL[2], aL[3] + .03); put(18, aR[2] + .01, aR[3] + (handUp ? -.02 : .02)); put(20, aR[2], aR[3] + (handUp ? -.03 : .03));
+  put(21, aL[2] + .01, aL[3] + .02); put(22, aR[2] - .01, aR[3] + .02);
+  const lL = limb(-0.07, 0, leg[0], -0.2, 0.25, 0.23), lR = limb(0.07, 0, leg[1], -0.2, 0.25, 0.23);
+  put(25, lL[0], lL[1]); put(27, lL[2], lL[3], feetVis); put(26, lR[0], lR[1]); put(28, lR[2], lR[3], feetVis);
+  put(29, lL[2], lL[3] + .02, feetVis); put(31, lL[2] + .03, lL[3] + .03, feetVis);
+  put(30, lR[2], lR[3] + .02, feetVis); put(32, lR[2] + .03, lR[3] + .03, feetVis);
+  return P33;
+}
+function fakeSilhouette(id, sk, waiting) {
+  let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+  for (const q of sk) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
+  const c = skPoint(sk, [11, 12, 23, 24], 0);
+  return { id, waiting, skeleton: sk, centroid: c, bbox: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } };
+}
+if (qs.get('sim') === 'skeleton') {
+  camBtn.style.display = 'none'; dbg.style.display = 'block';
+  const t0 = performance.now();
+  setInterval(() => {
+    const t = (performance.now() - t0) / 1000;
+    const ph = t * 4.2;
+    const a = fakePose(0.5 + 0.3 * Math.sin(t * 0.35), 0.5 + 0.02 * Math.abs(Math.sin(ph)), 0.7,
+      [0.45 * Math.sin(ph), -0.45 * Math.sin(ph)], [-0.4 * Math.sin(ph), 0.4 * Math.sin(ph)], 0, 1);
+    const up = 0.5 + 0.5 * Math.sin(t * 1.3);               // 0 = mano giu', 1 = mano su
+    const bVis = (t % 16) > 11 ? 0.15 : 1;                  // ogni tanto i piedi spariscono
+    const b = fakePose(0.78 + 0.02 * Math.sin(t * 0.5), 0.5, 0.7, [0.05, 0], [0.04, -0.04], 0.15 + 0.8 * up, bVis);
+    onSilhouettes([fakeSilhouette(1, a, false), fakeSilhouette(2, b, (t % 30) > 26)]);
+  }, 33);
+}
 
 // ------------------------------------------------------------------ intro: un cursore "fantasma" disegna il primo tratto
 const ghost = brush('ghost');
