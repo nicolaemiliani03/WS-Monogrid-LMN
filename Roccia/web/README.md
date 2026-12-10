@@ -33,6 +33,16 @@ Tasto `D` = mostra/nascondi l'anteprima delle sagome. Il mouse continua a funzio
 - **Pietre possibili**: `MAX` = 100000 (se gli FPS calano apri la pagina con `?max=60000`). Oltre il massimo le piu vecchie fanno posto alle nuove.
 - **Sfocatura progressiva**: una pietra si sfoca man mano che ne nascono di nuove dopo di lei (non col tempo): se nessuno si muove, non cambia niente. `tauN` (default 25000, proporzionale alla quantita di pietre: `perMeter` = 300 e `skeleton.total` = 2.5) = dopo circa tante pietre nuove e sfocata al 63%. Le pietre non svaniscono (`life: [0, 0]`) e restano visibili (`fog` 0.2).
 
+## Vista laterale col cursore
+La camera ruota attorno all'ammasso seguendo il cursore: cursore al centro = vista frontale di sempre, ai bordi vedi la roccia di lato
+(fino a `maxYaw` gradi a sinistra/destra e `maxPitch` su/giu'). Tasto `0` = torna alla vista frontale.
+Il disegno resta sulla vista frontale di partenza: i pennelli (mouse, mani, busto) non cambiano mentre la camera gira, quindi la roccia nasce dove nasceva prima.
+Con la webcam accesa il mouse serve solo per la vista e non fa nascere roccia (`mouseBrushWithCam: true` per riattivarlo).
+
+La lettura dell'input e' separata: `orbit.js` riceve solo `setTarget(x, y)` (-1..1 dal centro) e restituisce gli angoli smorzati, cosi' un sensore IMU potra' sostituire il cursore chiamando `window.rockGrowth.orbit.setTarget(...)`.
+
+Parametri live in `window.rockGrowth.params.view`: `orbit` (true; `false` = camera ferma), `sens` (1), `smooth` (6, piu' alto = piu' reattivo), `maxYaw` (55), `maxPitch` (35), `invertY` (false), `pivotZ` (-1.5 = profondita' attorno a cui gira), `mouseBrushWithCam` (false).
+
 ## Effetto ASCII
 Ogni pietra resta nitida e con la sua texture per i primi 2 secondi. Poi si trasforma in testo ASCII (dissolvenza di 0.7 s): ogni cella dello schermo diventa un carattere scelto dalla luminosita' della pietra (toni scuri = caratteri radi `. : _ * /`, toni chiari = caratteri densi `J 3 2 0 N D B`), con il colore della pietra (oro/beige) al 70% di opacita' su fondo nero. Dopo 10 s il testo inizia a sfocarsi, a 15 s la sfocatura e' al massimo e poi resta li': il testo non sparisce mai, diventa una nuvola morbida di caratteri.
 

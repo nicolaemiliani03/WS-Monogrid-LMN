@@ -18,6 +18,7 @@ import { float, vec2, vec3, vec4, attribute, uniform, clamp, pow, mix, texture, 
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { createSilhouetteSource } from './tracker/silhouette-source.js';
+import { createOrbit } from './orbit.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
@@ -66,6 +67,17 @@ const P = {
     bones: false,        // roccia anche lungo le ossa (pennelli a meta' di braccia, gambe, tronco)
     bonesGain: 0.8,      // roccia totale delle ossa per persona (si divide tra le ossa visibili)
   },
+  // vista laterale col cursore: la camera ruota attorno all'ammasso (angoli in gradi). Il disegno resta sulla vista frontale.
+  view: {
+    orbit: true,         // false = camera ferma in vista frontale
+    sens: 1,             // sensibilita' (1 = il bordo dello schermo raggiunge l'angolo massimo)
+    smooth: 6,           // reattivita' dello smorzamento (piu' alto = piu' pronto)
+    maxYaw: 55,          // sinistra/destra
+    maxPitch: 35,        // su/giu'
+    invertY: false,      // inverte su/giu'
+    pivotZ: -1.5,        // profondita' del centro attorno a cui ruota (l'ammasso va da +0.7 a circa -5)
+    mouseBrushWithCam: false,   // con la webcam accesa il mouse serve solo per la vista (true = disegna anche)
+  },
 };
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (r) => rnd(r[0], r[1]);
@@ -107,6 +119,15 @@ function resizeView() {
 }
 resizeView();
 addEventListener('resize', resizeView);
+
+// vista laterale: orbita attorno a (0,0,pivotZ); a cursore centrato la camera sta in (0,0,CAM_Z) come prima
+const orbit = createOrbit(P.view);
+function updateCamera(dt) {
+  const { yaw, pitch } = P.view.orbit ? orbit.update(dt) : { yaw: 0, pitch: 0 };   // orbit false = vista frontale
+  const pz = P.view.pivotZ, R = CAM_Z - pz, cp = Math.cos(pitch);
+  camera.position.set(R * Math.sin(yaw) * cp, R * Math.sin(pitch), pz + R * Math.cos(yaw) * cp);
+  camera.lookAt(0, 0, pz);
+}
 
 // ------------------------------------------------------------------ texture (grana della pietra)
 const loader = new THREE.TextureLoader();
@@ -353,7 +374,9 @@ const touch = () => { if (!interacted) { interacted = true; document.body.classL
 addEventListener('pointermove', (e) => {
   touch();
   last = { x: e.clientX / innerWidth, y: e.clientY / innerHeight };
-  setBrush('mouse', ndcToWorld(last.x, last.y));
+  orbit.setTarget(last.x * 2 - 1, last.y * 2 - 1);                          // la vista legge solo questo (poi si potra' sostituire con l'IMU)
+  if (P.view.mouseBrushWithCam || cam.status.value !== 'running') setBrush('mouse', ndcToWorld(last.x, last.y));
+  else setBrush('mouse', null);                                              // webcam accesa: il mouse non fa nascere roccia
 });
 document.addEventListener('pointerleave', () => setBrush('mouse', null));
 // scorrimento a due dita / rotella: spinge un tratto di dorsale nella direzione dello scroll
@@ -383,7 +406,7 @@ window.rockGrowth = {
     for (const id of [...sim.brushes.keys()]) if (id.startsWith('t') && !seen.has(id)) setBrush(id, null);
   },
   advance(seconds) { for (let t = 0; t < seconds; t += 1 / 30) stepSim(1 / 30); },   // per test/anteprime
-  reset: resetSim, params: P, sim, pools, camera, get total() { return total; },
+  reset: resetSim, params: P, sim, pools, camera, orbit, ndcToWorld, get total() { return total; },
 };
 addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
 
@@ -506,6 +529,7 @@ async function startCam() {
 camBtn.addEventListener('click', startCam);
 addEventListener('keydown', (e) => {
   if (e.key === 'c') startCam();
+  if (e.key === '0') orbit.reset();
   if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
 });
 window.silhouetteCam = cam;
@@ -722,11 +746,7 @@ renderer.setAnimationLoop(() => {
     else ghost.active = false;
   } else if (!interacted) ghost.active = false;
   stepSim(dt);
-  // parallasse leggero: la camera segue appena il cursore e deriva piano
-  const px = (last.x - 0.5), py = (last.y - 0.5);
-  camera.position.x += (px * 1.4 + Math.sin(sim.time * 0.15) * 0.25 - camera.position.x) * Math.min(1, dt * 2);
-  camera.position.y += (-py * 0.9 + Math.cos(sim.time * 0.12) * 0.15 - camera.position.y) * Math.min(1, dt * 2);
-  camera.lookAt(0, 0, 0);
+  updateCamera(dt);
   uBlur.value = P.blur; uRange.value = P.backDepth * 0.8;
   syncAscii();
   pipeline.render();
