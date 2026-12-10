@@ -14,7 +14,7 @@
 
 import * as THREE from 'three/webgpu';
 import { float, vec2, vec3, vec4, attribute, uniform, clamp, pow, mix, texture, triplanarTexture, exp, pass, step, fract,
-         positionLocal, positionGeometry, normalGeometry, smoothstep, dot, mrt, output, screenUV, floor, max, cos, sin, Fn } from 'three/tsl';
+         positionLocal, positionGeometry, normalGeometry, smoothstep, dot, mrt, output, screenUV, floor, max, min, cos, sin, Fn } from 'three/tsl';
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { createSilhouetteSource } from './tracker/silhouette-source.js';
@@ -42,7 +42,7 @@ const P = {
   ascii: {
     enabled: true,
     delay: 2,            // secondi di pietra nitida prima della trasformazione
-    fade: 0.7,           // durata della dissolvenza pietra -> caratteri (s)
+    fade: 1.6,           // durata della dissolvenza pietra -> caratteri (s)
     opacity: 0.7,        // opacita' dei caratteri (0..1)
     blurStart: 10,       // eta' (s) a cui inizia la sfocatura del testo
     blurEnd: 15,         // eta' (s) a cui la sfocatura e' al massimo (poi resta li')
@@ -612,6 +612,9 @@ const dofTex = dofNode.getTextureNode();
 const atlasTex = texture(atlas.tex);
 const NTAPS = +new URLSearchParams(location.search).get('taps') || 6;   // prelievi per la sfocatura (?taps=9 = piu' morbido, piu' pesante)
 
+// curva ancora piu' dolce agli estremi (niente scatti all'inizio e alla fine)
+const soft5 = (x) => x.mul(x).mul(x).mul(x.mul(x.mul(6).sub(15)).add(10));
+
 // dati della cella che contiene il punto q (in pixel): glifo, colore, quanto e' gia' ASCII (t) e quanto e' sfocato (b)
 const cellData = (q) => {
   const g = q.div(uA.cellPx);
@@ -622,15 +625,18 @@ const cellData = (q) => {
   const ag = ageTex.sample(cuv);
   const a = ag.r.div(max(ag.g, 0.05));
   const has = step(0.1, ag.g);
-  const t = has.mul(smoothstep(uA.delay, uA.delay.add(uA.fade), a));
-  const b = has.mul(smoothstep(uA.bStart, uA.bEnd, a));
+  const t = has.mul(soft5(smoothstep(uA.delay, uA.delay.add(uA.fade), a)));
+  const b = has.mul(soft5(smoothstep(uA.bStart, uA.bEnd, a)));
   const lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
   const l = clamp(pow(max(lum, 1e-4), uA.gamma).sub(uA.lo).div(uA.hi.sub(uA.lo)), 0, 1);
-  const idx = floor(l.mul(atlas.n - 1).add(0.5));
-  const u = idx.add(f.x.mul(0.9).add(0.05)).div(atlas.n);
+  const lf = l.mul(atlas.n - 1);
+  const i0 = floor(lf), fr = lf.sub(i0), i1 = min(i0.add(1), atlas.n - 1);   // due caratteri vicini, mescolati: niente scatti quando cambia la luminosita'
+  const fx = f.x.mul(0.9).add(0.05);
   const fy = float(1).sub(f.y).mul(0.9).add(0.05);   // la cella parte dal basso, il canvas dall'alto
-  const sharp = atlasTex.sample(vec2(u, fy.mul(0.5).add(0.5))).r;
-  const soft = atlasTex.sample(vec2(u, fy.mul(0.5))).r;
+  const uv0 = vec2(i0.add(fx).div(atlas.n), fy), uv1 = vec2(i1.add(fx).div(atlas.n), fy);
+  const row = (uv, r0) => vec2(uv.x, uv.y.mul(0.5).add(r0));
+  const sharp = mix(atlasTex.sample(row(uv0, 0.5)).r, atlasTex.sample(row(uv1, 0.5)).r, fr);
+  const soft = mix(atlasTex.sample(row(uv0, 0)).r, atlasTex.sample(row(uv1, 0)).r, fr);
   const chroma = clamp(mix(vec3(1), col.div(max(lum, 0.02)), uA.sat), 0, 2.6);   // tinta della pietra, resa piu' viva (oro/beige)
   const tint = chroma.mul(l.mul(0.8).add(0.25)).mul(uA.boost);
   return { t, b, l, sharp, soft, tint, has };
@@ -660,7 +666,14 @@ const asciiOut = Fn(() => {
   // soglia minima: il testo sfocato resta sempre una nuvola visibile
   const floorCol = own.tint.mul(own.t).mul(uA.opacity).mul(uA.minVis).mul(own.b).mul(0.3);
   const asciiRgb = max(acc, floorCol);
-  const stone = dofNode.rgb;   // usare il nodo stesso tiene attivo il passaggio dof
+  const pa = ageTex.sample(screenUV);                                       // eta' del pixel: le pietre nuove restano NITIDE (niente sfocatura di profondita' sul bordo)
+  const pAge = pa.r.div(max(pa.g, 0.05));
+  const freshAt = (uv) => { const q = ageTex.sample(uv); return step(0.1, q.g).mul(float(1).sub(smoothstep(1.0, 3.0, q.r.div(max(q.g, 0.05))))); };
+  const px = vec2(1).div(uA.res), rr = uA.cellPx.y.mul(0.9);                // intorno: niente alone sfocato attorno alle pietre nuove
+  let near = freshAt(screenUV);
+  for (let k = 0; k < 8; k++) near = max(near, freshAt(screenUV.add(vec2(Math.cos(k * 0.785398), Math.sin(k * 0.785398)).mul(rr).mul(px))));
+  const fresh = near;
+  const stone = mix(dofNode.rgb, scenePass.getTextureNode().sample(screenUV).rgb, fresh);
   const cw = uA.cellPx.mul(1.5);
   const tNear = max(max(tOnly(p.add(vec2(cw.x, 0))), tOnly(p.sub(vec2(cw.x, 0)))), max(tOnly(p.add(vec2(0, cw.y))), tOnly(p.sub(vec2(0, cw.y)))));
   const hide = max(own.t, tNear.mul(step(own.has, 0.5)));                  // nelle celle vuote vicino al testo niente alone di pietra
