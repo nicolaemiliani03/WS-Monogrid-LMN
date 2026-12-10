@@ -13,8 +13,8 @@
 //    stesso, quindi resta attaccata mentre cresce e arretra), con piccole variazioni di luminosita'.
 
 import * as THREE from 'three/webgpu';
-import { float, vec3, attribute, uniform, clamp, pow, mix, texture, triplanarTexture, exp, pass, step, fract,
-         positionLocal, positionGeometry, normalGeometry, smoothstep, dot } from 'three/tsl';
+import { float, vec2, vec3, vec4, attribute, uniform, clamp, pow, mix, texture, triplanarTexture, exp, pass, step, fract,
+         positionLocal, positionGeometry, normalGeometry, smoothstep, dot, mrt, output, screenUV, floor, max, cos, sin, Fn } from 'three/tsl';
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { createSilhouetteSource } from './tracker/silhouette-source.js';
@@ -38,6 +38,23 @@ const P = {
   tauN: 25000,            // SFOCATURA PROGRESSIVA: dopo ~tauN pietre nuove generate una pietra e' sfocata a ~63% (piu' alto = si sfoca piu' lentamente)
   blur: 9,               // intensita' della sfocatura sullo sfondo
   fog: 0.2,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1): basso = restano ben visibili anche se sfocati
+  // EFFETTO ASCII: dopo `delay` secondi dalla nascita ogni pietra diventa testo; dopo blurStart si sfoca ma resta visibile
+  ascii: {
+    enabled: true,
+    delay: 2,            // secondi di pietra nitida prima della trasformazione
+    fade: 0.7,           // durata della dissolvenza pietra -> caratteri (s)
+    opacity: 0.7,        // opacita' dei caratteri (0..1)
+    blurStart: 10,       // eta' (s) a cui inizia la sfocatura del testo
+    blurEnd: 15,         // eta' (s) a cui la sfocatura e' al massimo (poi resta li')
+    cell: 11,            // altezza della cella in pixel CSS (la larghezza e' 0.55 volte)
+    blurMax: 1.3,        // sfocatura massima, in celle (raggio)
+    minVisible: 0.35,    // intensita' minima del testo sfocato (0..1): non sparisce mai
+    gamma: 0.5,          // curva della luminosita' -> carattere (piu' basso = piu' caratteri densi)
+    lumLow: 0.3,        // luminosita' (dopo la curva) che corrisponde al carattere piu' rado
+    lumHigh: 0.85,       // luminosita' che corrisponde al carattere piu' denso
+    boost: 1.0,          // spinta di luminosita' del colore dei caratteri
+    saturation: 2.0,     // quanto il colore dei caratteri e' piu' vivo di quello della pietra (oro/beige)
+  },
   // scheletro delle persone (camera): un pennello per punto importante del corpo
   skeleton: {
     joints: { mani: 1.0, piedi: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
@@ -55,7 +72,7 @@ const pick = (r) => rnd(r[0], r[1]);
 const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 0.7;
 
 // ------------------------------------------------------------------ renderer / scena
-const renderer = new THREE.WebGPURenderer({ antialias: true });
+const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: new URLSearchParams(location.search).has('webgl') });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
@@ -165,6 +182,9 @@ const grey = vec3(dot(base, vec3(0.3, 0.59, 0.11)));
 const vivid = mix(grey, base, float(1).add(recent.mul(0.45))).mul(float(1).add(recent.mul(0.22)));   // nuovi: piu' saturi e luminosi
 const faded = mix(vivid, vec3(BG.r, BG.g, BG.b).mul(0.97), back.mul(P.fog));                           // vecchi: nebbia di fondo
 mat.colorNode = faded.add(vec3(0.06, 0.055, 0.045).mul(fresh));
+// seconda uscita del passaggio scena: (eta' in secondi, copertura 1) della pietra visibile in ogni pixel; (0,0) = nessuna pietra.
+// Sui bordi l'antialiasing media entrambi i valori: eta' vera = r / g
+mat.mrtNode = mrt({ age: vec4(clamp(age, 0, 60), 1, 0, 1) });
 
 const VARIANTS = 4;
 const pools = [];
@@ -546,10 +566,139 @@ let ghostT = 0;
 // ------------------------------------------------------------------ post: profondita' di campo (a fuoco = piano dei nuovi)
 const pipeline = new THREE.RenderPipeline(renderer);
 const scenePass = pass(scene, camera);
+scenePass.setMRT(mrt({ output, age: vec4(0) }));
 const uFocus = uniform(CAM_Z - P.frontZ);
 const uRange = uniform(P.backDepth * 0.8);
 const uBlur = uniform(P.blur);
-pipeline.outputNode = dof(scenePass.getTextureNode(), scenePass.getViewZNode(), uFocus, uRange, uBlur);
+const dofNode = dof(scenePass.getTextureNode(), scenePass.getViewZNode(), uFocus, uRange, uBlur);
+
+// ------------------------------------------------------------------ post: effetto ASCII
+// atlante dei caratteri: riga di sopra = nitidi, riga di sotto = morbidi (per il testo sfocato).
+// i caratteri sono ordinati dal piu' rado al piu' denso misurando quanti pixel coprono (come nella reference)
+const GW = 20, GH = 36;
+function makeAtlas() {
+  const cand = '.:_*/[<7J32 0NDB'.replace(' ', '').split('');
+  const font = '700 25px ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace';
+  const draw = (ctx, ch, x, y, a) => { ctx.globalAlpha = a; ctx.fillText(ch, x + GW / 2, y + GH / 2 + 1); };
+  const probe = document.createElement('canvas'); probe.width = GW; probe.height = GH;
+  const pc = probe.getContext('2d', { willReadFrequently: true });
+  pc.font = font; pc.textAlign = 'center'; pc.textBaseline = 'middle'; pc.fillStyle = '#fff';
+  const dens = (ch) => { pc.clearRect(0, 0, GW, GH); draw(pc, ch, 0, 0, 1); const d = pc.getImageData(0, 0, GW, GH).data; let t = 0; for (let i = 3; i < d.length; i += 4) t += d[i]; return t; };
+  const ramp = cand.map((ch) => ({ ch, d: dens(ch) })).sort((a, b) => a.d - b.d).map((o) => o.ch);
+  const n = ramp.length;
+  const c = document.createElement('canvas'); c.width = GW * n; c.height = GH * 2;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff';
+  ramp.forEach((ch, i) => {
+    draw(ctx, ch, i * GW, 0, 1);                                                     // riga nitida
+    ctx.globalCompositeOperation = 'lighter';                                         // riga morbida: il carattere ripetuto in un piccolo alone
+    for (let dx = -4; dx <= 4; dx += 2) for (let dy = -4; dy <= 4; dy += 2) draw(ctx, ch, i * GW + dx, GH + dy, 0.2);
+    ctx.globalCompositeOperation = 'source-over';
+  });
+  ctx.globalAlpha = 1;
+  const t = new THREE.CanvasTexture(c);
+  t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.colorSpace = THREE.NoColorSpace;
+  return { tex: t, n, ramp: ramp.join('') };
+}
+const atlas = makeAtlas();
+const A = P.ascii;
+const uA = {
+  delay: uniform(A.delay), fade: uniform(A.fade), opacity: uniform(A.opacity), bStart: uniform(A.blurStart), bEnd: uniform(A.blurEnd),
+  blurMax: uniform(A.blurMax), minVis: uniform(A.minVisible), gamma: uniform(A.gamma), lo: uniform(A.lumLow), hi: uniform(A.lumHigh), boost: uniform(A.boost), sat: uniform(A.saturation),
+  cellPx: uniform(new THREE.Vector2(6, 11)), res: uniform(new THREE.Vector2(innerWidth, innerHeight)),
+};
+const ageTex = scenePass.getTextureNode('age');
+const dofTex = dofNode.getTextureNode();
+const atlasTex = texture(atlas.tex);
+const NTAPS = +new URLSearchParams(location.search).get('taps') || 6;   // prelievi per la sfocatura (?taps=9 = piu' morbido, piu' pesante)
+
+// dati della cella che contiene il punto q (in pixel): glifo, colore, quanto e' gia' ASCII (t) e quanto e' sfocato (b)
+const cellData = (q) => {
+  const g = q.div(uA.cellPx);
+  const cell = floor(g);
+  const f = g.sub(cell);
+  const cuv = cell.add(0.5).mul(uA.cellPx).div(uA.res).clamp(0, 1);
+  const col = dofTex.sample(cuv).rgb;
+  const ag = ageTex.sample(cuv);
+  const a = ag.r.div(max(ag.g, 0.05));
+  const has = step(0.1, ag.g);
+  const t = has.mul(smoothstep(uA.delay, uA.delay.add(uA.fade), a));
+  const b = has.mul(smoothstep(uA.bStart, uA.bEnd, a));
+  const lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  const l = clamp(pow(max(lum, 1e-4), uA.gamma).sub(uA.lo).div(uA.hi.sub(uA.lo)), 0, 1);
+  const idx = floor(l.mul(atlas.n - 1).add(0.5));
+  const u = idx.add(f.x.mul(0.9).add(0.05)).div(atlas.n);
+  const fy = float(1).sub(f.y).mul(0.9).add(0.05);   // la cella parte dal basso, il canvas dall'alto
+  const sharp = atlasTex.sample(vec2(u, fy.mul(0.5).add(0.5))).r;
+  const soft = atlasTex.sample(vec2(u, fy.mul(0.5))).r;
+  const chroma = clamp(mix(vec3(1), col.div(max(lum, 0.02)), uA.sat), 0, 2.6);   // tinta della pietra, resa piu' viva (oro/beige)
+  const tint = chroma.mul(l.mul(0.8).add(0.25)).mul(uA.boost);
+  return { t, b, l, sharp, soft, tint, has };
+};
+
+// solo t di una cella (serve per nascondere l'alone della pietra sfocata attorno al testo)
+const tOnly = (q) => {
+  const cuv = floor(q.div(uA.cellPx)).add(0.5).mul(uA.cellPx).div(uA.res).clamp(0, 1);
+  const ag = ageTex.sample(cuv);
+  return step(0.1, ag.g).mul(smoothstep(uA.delay, uA.delay.add(uA.fade), ag.r.div(max(ag.g, 0.05))));
+};
+
+const asciiOut = Fn(() => {
+  const p = screenUV.mul(uA.res);
+  const own = cellData(p);
+  const radius = own.b.mul(uA.blurMax).mul(uA.cellPx.y);                  // raggio di sfocatura in pixel
+  let acc = vec3(0);
+  for (let k = 0; k < NTAPS; k++) {
+    const r = radius.mul(Math.sqrt((k + 0.5) / NTAPS));
+    const ang = k * 2.39996;
+    const q = p.add(vec2(Math.cos(ang), Math.sin(ang)).mul(r));
+    const c = cellData(q);
+    const cov = mix(c.sharp, c.soft, own.b.mul(0.7));                    // piu' sfocato = carattere piu' morbido
+    acc = acc.add(c.tint.mul(cov).mul(c.t));
+  }
+  acc = acc.div(NTAPS).mul(uA.opacity).mul(float(1).add(own.b.mul(0.5)));  // il blur diluisce: lo ricompensiamo
+  // soglia minima: il testo sfocato resta sempre una nuvola visibile
+  const floorCol = own.tint.mul(own.t).mul(uA.opacity).mul(uA.minVis).mul(own.b).mul(0.3);
+  const asciiRgb = max(acc, floorCol);
+  const stone = dofNode.rgb;   // usare il nodo stesso tiene attivo il passaggio dof
+  const cw = uA.cellPx.mul(1.5);
+  const tNear = max(max(tOnly(p.add(vec2(cw.x, 0))), tOnly(p.sub(vec2(cw.x, 0)))), max(tOnly(p.add(vec2(0, cw.y))), tOnly(p.sub(vec2(0, cw.y)))));
+  const hide = max(own.t, tNear.mul(step(own.has, 0.5)));                  // nelle celle vuote vicino al testo niente alone di pietra
+  const res = vec4(stone.mul(float(1).sub(hide)).add(asciiRgb), 1);
+  return res;
+});
+const asciiNode = asciiOut();
+let asciiOn = null;
+function syncPipeline() {
+  const want = !!P.ascii.enabled;
+  if (want === asciiOn) return;
+  asciiOn = want;
+  pipeline.outputNode = want ? asciiNode : dofNode;
+  pipeline.needsUpdate = true;
+}
+function syncAscii() {
+  const a = P.ascii, dpr = renderer.getPixelRatio();
+  uA.delay.value = a.delay; uA.fade.value = Math.max(1e-3, a.fade); uA.opacity.value = a.opacity;
+  uA.bStart.value = a.blurStart; uA.bEnd.value = Math.max(a.blurStart + 1e-3, a.blurEnd);
+  uA.blurMax.value = a.blurMax; uA.minVis.value = a.minVisible; uA.gamma.value = a.gamma;
+  uA.lo.value = a.lumLow; uA.hi.value = a.lumHigh; uA.boost.value = a.boost; uA.sat.value = a.saturation;
+  uA.cellPx.value.set(Math.max(4, a.cell) * dpr * 0.55, Math.max(4, a.cell) * dpr);
+  renderer.getDrawingBufferSize(uA.res.value);
+  syncPipeline();
+}
+
+// misura delle prestazioni: tempo medio (ms) di un fotogramma, aspettando che la GPU finisca. window.rockGrowth.bench(30)
+window.rockGrowth.bench = async (n = 30) => {
+  syncAscii();
+  for (let i = 0; i < 3; i++) pipeline.render();
+  const wait = async () => { const d = renderer.backend.device; if (d) await d.queue.onSubmittedWorkDone(); else renderer.backend.gl?.finish(); };
+  await wait();
+  const t0 = performance.now();
+  for (let i = 0; i < n; i++) pipeline.render();
+  await wait();
+  return (performance.now() - t0) / n;
+};
 
 // ------------------------------------------------------------------ loop
 const clock = new THREE.Clock();
@@ -567,5 +716,6 @@ renderer.setAnimationLoop(() => {
   camera.position.y += (-py * 0.9 + Math.cos(sim.time * 0.12) * 0.15 - camera.position.y) * Math.min(1, dt * 2);
   camera.lookAt(0, 0, 0);
   uBlur.value = P.blur; uRange.value = P.backDepth * 0.8;
+  syncAscii();
   pipeline.render();
 });

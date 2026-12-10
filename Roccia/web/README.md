@@ -32,3 +32,13 @@ Tasto `D` = mostra/nascondi l'anteprima delle sagome. Il mouse continua a funzio
 
 - **Pietre possibili**: `MAX` = 100000 (se gli FPS calano apri la pagina con `?max=60000`). Oltre il massimo le piu vecchie fanno posto alle nuove.
 - **Sfocatura progressiva**: una pietra si sfoca man mano che ne nascono di nuove dopo di lei (non col tempo): se nessuno si muove, non cambia niente. `tauN` (default 25000, proporzionale alla quantita di pietre: `perMeter` = 300 e `skeleton.total` = 2.5) = dopo circa tante pietre nuove e sfocata al 63%. Le pietre non svaniscono (`life: [0, 0]`) e restano visibili (`fog` 0.2).
+
+## Effetto ASCII
+Ogni pietra resta nitida e con la sua texture per i primi 2 secondi. Poi si trasforma in testo ASCII (dissolvenza di 0.7 s): ogni cella dello schermo diventa un carattere scelto dalla luminosita' della pietra (toni scuri = caratteri radi `. : _ * /`, toni chiari = caratteri densi `J 3 2 0 N D B`), con il colore della pietra (oro/beige) al 70% di opacita' su fondo nero. Dopo 10 s il testo inizia a sfocarsi, a 15 s la sfocatura e' al massimo e poi resta li': il testo non sparisce mai, diventa una nuvola morbida di caratteri.
+
+Come funziona: il passaggio della scena scrive due immagini, il colore e l'eta' della pietra visibile in ogni pixel (seconda uscita `age`, MRT). Un passaggio finale dopo la sfocatura di profondita' legge colore ed eta' al centro di ogni cella, sceglie il carattere da un atlante creato con un canvas 2D (caratteri ordinati dal piu' rado al piu' denso misurando quanti pixel coprono) e, per la sfocatura, media alcuni prelievi spostati (con una versione morbida del carattere). Funziona sia con WebGPU sia col fallback WebGL2 (`?webgl=1` forza il fallback per provarlo).
+
+Parametri live in `window.rockGrowth.params.ascii` (cambiano subito, senza ricaricare):
+`enabled` (true; con `false` la scena torna com'era), `delay` (2 s), `fade` (0.7 s), `opacity` (0.7), `blurStart` (10 s), `blurEnd` (15 s), `blurMax` (1.3 = raggio massimo della sfocatura, in celle), `minVisible` (0.35 = intensita' minima del testo sfocato), `cell` (11 = altezza cella in pixel), `gamma`, `lumLow`, `lumHigh` (curva luminosita' -> carattere), `boost`, `saturation` (colore dei caratteri).
+
+Prestazioni: `?taps=N` (default 6) = prelievi per la sfocatura; piu' basso = piu' leggero. `await window.rockGrowth.bench(40)` misura i millisecondi medi per fotogramma. Su un Mac con GPU Apple, a 2048x1536 pixel e ~22000 pietre, l'ASCII costa circa 2.5 ms in piu' per fotogramma (0.6 ms senza, 3.1 ms con 6 prelievi). Se rallenta: celle piu' grandi (`cell`) o meno prelievi.
