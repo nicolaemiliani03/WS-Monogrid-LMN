@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>San Marino — Roccia viva</title>
+<meta name="description" content="Ogni persona che attraversa San Marino aggiunge qualcosa alla roccia. Muovi il trackpad e lascia la tua traccia.">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    background: #000;
+    color: var(--ink);
+    font: 400 14px/1.5 "Helvetica Neue", Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    touch-action: none;
+    cursor: crosshair;
+  }
+  .vignette { position: fixed; inset: 0; z-index: 1; pointer-events: none; background: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #fallback { display: none; position: fixed; inset: 0; place-items: center; text-align: center; padding: 40px; z-index: 3; }
+  @media (max-width: 640px) { header { left: 20px; right: 20px; } .hero { left: 20px; bottom: 28px; } .hint { display: none; } }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "./node_modules/three/build/three.webgpu.js",
+    "three/webgpu": "./node_modules/three/build/three.webgpu.js",
+    "three/tsl": "./node_modules/three/build/three.tsl.js",
+    "three/addons/": "./node_modules/three/examples/jsm/",
+    "@mediapipe/tasks-vision": "./node_modules/@mediapipe/tasks-vision/vision_bundle.mjs"
+} }
+</script>
+</head>
+<body>
+<div class="vignette"></div>
+<div id="fallback"><p>Questo browser non supporta WebGPU né WebGL2.</p></div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
