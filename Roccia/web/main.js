@@ -35,14 +35,14 @@ const P = {
   texScale: 4.0,         // ripetizioni della texture per metro (grana visibile sul frammento)
   frontZ: 0.7,           // piano dei frammenti appena nati (piu' vicino alla camera)
   backDepth: 5.0,        // quanto arretrano al massimo (m)
-  tauN: 10000,            // SFOCATURA PROGRESSIVA: dopo ~tauN pietre nuove generate una pietra e' sfocata a ~63% (piu' alto = si sfoca piu' lentamente)
+  tauN: 25000,            // SFOCATURA PROGRESSIVA: dopo ~tauN pietre nuove generate una pietra e' sfocata a ~63% (piu' alto = si sfoca piu' lentamente)
   blur: 9,               // intensita' della sfocatura sullo sfondo
   fog: 0.2,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1): basso = restano ben visibili anche se sfocati
   // scheletro delle persone (camera): un pennello per punto importante del corpo
   skeleton: {
     joints: { mani: 1.0, piedi: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
     minVis: 0.5,         // visibilita' minima di un punto (0..1): sotto, il suo pennello si spegne
-    total: 1.0,        // roccia totale per persona: si divide tra i punti attivi (5 pennelli != 5 volte piu' roccia)
+    total: 2.5,        // roccia totale per persona: si divide tra i punti attivi (5 pennelli != 5 volte piu' roccia)
     deadZone: 0.004,     // un punto deve spostarsi di almeno tanti metri per muovere il pennello (toglie il tremolio)
     useCenter: false,    // pennello al centro della sagoma, come prima
     centro: 1.0,         // guadagno del pennello al centro
