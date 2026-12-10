@@ -425,8 +425,16 @@ function skPoint(sk, idx, minVis) {
 }
 
 let camSeen = new Set();
+const hudUsers = document.getElementById('hudUsers'), hudCount = document.getElementById('hudCount');
+const everSeen = new Set();   // id di tutte le persone passate (gli id del tracker sono stabili)
+function updateHud(list) {
+  for (const s of list) everSeen.add(s.id);
+  hudUsers.textContent = list.length;
+  hudCount.textContent = everSeen.size;
+}
 function onSilhouettes(list) {
   touch();
+  updateHud(list);
   camSeen.clear();
   const K = P.skeleton;
   for (const s of list) {
