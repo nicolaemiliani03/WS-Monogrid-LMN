@@ -38,7 +38,7 @@ const P = {
   fog: 0.5,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1)
   // scheletro delle persone (camera): un pennello per punto importante del corpo
   skeleton: {
-    joints: { testa: 0.6, mani: 1.0, piedi: 1.0, bacino: 0.8 },   // guadagno per gruppo di punti (0 = spento)
+    joints: { mani: 1.0, piedi: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
     minVis: 0.5,         // visibilita' minima di un punto (0..1): sotto, il suo pennello si spegne
     total: 0.4,        // roccia totale per persona: si divide tra i punti attivi (6 pennelli != 6 volte piu' roccia)
     deadZone: 0.012,     // un punto deve spostarsi di almeno tanti metri per muovere il pennello (toglie il tremolio)
@@ -344,7 +344,7 @@ addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
 
 // ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)
 // Ogni persona inquadrata = uno SCHELETRO (33 punti di MediaPipe, specchiati, 0..1): ogni punto importante
-// (testa, mani, piedi, bacino) guida un pennello con ID stabile 'p<ID>:<nome>'.
+// (mani, piedi, busto) guida un pennello con ID stabile 'p<ID>:<nome>'.
 // Si attiva con il pulsante in basso a sinistra, col tasto C, oppure aprendo la pagina con ?cam=1. Tasto D = anteprima.
 const camVideo = document.createElement('video');
 camVideo.muted = true; camVideo.playsInline = true;
@@ -363,17 +363,16 @@ document.body.append(camBtn);
 
 // Punti dello scheletro che guidano un pennello (numeri = landmark di MediaPipe). g = gruppo del guadagno in P.skeleton.joints
 const JOINTS = [
-  { n: 'testa', g: 'testa', pts: [0] },          // naso
   { n: 'mano15', g: 'mani', pts: [15] },         // polsi
   { n: 'mano16', g: 'mani', pts: [16] },
   { n: 'piede27', g: 'piedi', pts: [27] },       // caviglie
   { n: 'piede28', g: 'piedi', pts: [28] },
-  { n: 'bacino', g: 'bacino', pts: [23, 24] },   // punto medio tra le anche
+  { n: 'busto', g: 'busto', pts: [11, 12, 23, 24] }, // centro del busto: punto medio tra spalle e anche
 ];
-// ossa (coppie di punti): braccia, gambe, tronco
-const BONES = [[11, 13], [13, 15], [12, 14], [14, 16], [23, 25], [25, 27], [24, 26], [26, 28], [11, 12], [11, 23], [12, 24], [23, 24]];
-// linee disegnate nell'anteprima (ossa + mani e piedi)
-const DRAW_BONES = [...BONES, [15, 17], [15, 19], [16, 18], [16, 20], [27, 29], [29, 31], [28, 30], [30, 32], [0, 11], [0, 12]];
+// "ossa" (coppie di punti): solo il contorno del busto (spalle e anche). Testa, braccia e gambe non vengono lette.
+const BONES = [[11, 12], [12, 24], [24, 23], [23, 11]];
+// linee disegnate nell'anteprima: solo il contorno del busto (mani e piedi sono punti)
+const DRAW_BONES = BONES;
 const idColor = (id) => `hsl(${(id * 67) % 360} 90% 65%)`;
 // media dei punti (se uno non e' abbastanza visibile -> null)
 function skPoint(sk, idx, minVis) {
