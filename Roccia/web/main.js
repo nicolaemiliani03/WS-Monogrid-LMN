@@ -39,15 +39,16 @@ const P = {
   blur: 9,               // intensita' della sfocatura sullo sfondo
   fog: 0.2,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1): basso = restano ben visibili anche se sfocati
   // EFFETTO ASCII: dopo `delay` secondi dalla nascita ogni pietra diventa testo; dopo blurStart si sfoca ma resta visibile
+  stoneBlur: { start: 2, end: 8 },   // la pietra nasce nitida, tra start e end (secondi di eta') si sfoca
   ascii: {
     enabled: true,
-    delay: 2,            // secondi di pietra nitida prima della trasformazione
+    delay: 9,            // eta' (s) a cui la pietra GIA' SFOCATA inizia a trasformarsi in testo
     fade: 1.6,           // durata della dissolvenza pietra -> caratteri (s)
     opacity: 0.7,        // opacita' dei caratteri (0..1)
-    blurStart: 10,       // eta' (s) a cui inizia la sfocatura del testo
-    blurEnd: 15,         // eta' (s) a cui la sfocatura e' al massimo (poi resta li')
+    blurStart: 9999,      // eta' (s) a cui inizia la sfocatura del testo
+    blurEnd: 10000,        // eta' (s) a cui la sfocatura e' al massimo (poi resta li')
     cell: 11,            // altezza della cella in pixel CSS (la larghezza e' 0.55 volte)
-    blurMax: 1.3,        // sfocatura massima, in celle (raggio)
+    blurMax: 0,          // sfocatura del testo (0 = testo nitido; ordine ora: pietra nitida -> pietra sfocata -> ASCII)
     minVisible: 0.35,    // intensita' minima del testo sfocato (0..1): non sparisce mai
     gamma: 0.5,          // curva della luminosita' -> carattere (piu' basso = piu' caratteri densi)
     lumLow: 0.3,        // luminosita' (dopo la curva) che corrisponde al carattere piu' rado
@@ -158,7 +159,8 @@ const uTotal = uniform(0);
 const nSeq = attribute('aSeq', 'float');
 const newer = clamp(uTotal.sub(nSeq), 0, 1e7);
 // le pietre appena nate restano NITIDE: la sfocatura parte solo dopo ~1-3 s dalla nascita (anche se ne nascono tante di nuove)
-const back = float(1).sub(exp(newer.negate().div(P.tauN))).mul(smoothstep(1.0, 3.0, age));   // 0 = davanti (nitido), 1 = in fondo (sfocato)
+const ageBack = smoothstep(P.stoneBlur.start, P.stoneBlur.end, age);   // sfocatura legata all'eta' della pietra
+const back = max(ageBack, float(1).sub(exp(newer.negate().div(P.tauN))).mul(smoothstep(P.stoneBlur.start, P.stoneBlur.end, age)));   // 0 = davanti (nitido), 1 = in fondo (sfocato)
 const dBack = back.mul(P.backDepth);
 const kPersp = float(CAM_Z).add(dBack).div(float(CAM_Z));                    // compensa la prospettiva: stessa posizione e dimensione apparenti
 // NB: in Three.js l'instancing e' gia' applicato quando positionNode viene valutato -> positionLocal e' in spazio mondo.
@@ -668,7 +670,7 @@ const asciiOut = Fn(() => {
   const asciiRgb = max(acc, floorCol);
   const pa = ageTex.sample(screenUV);                                       // eta' del pixel: le pietre nuove restano NITIDE (niente sfocatura di profondita' sul bordo)
   const pAge = pa.r.div(max(pa.g, 0.05));
-  const freshAt = (uv) => { const q = ageTex.sample(uv); return step(0.1, q.g).mul(float(1).sub(smoothstep(1.0, 3.0, q.r.div(max(q.g, 0.05))))); };
+  const freshAt = (uv) => { const q = ageTex.sample(uv); return step(0.1, q.g).mul(float(1).sub(smoothstep(P.stoneBlur.start, P.stoneBlur.start + 1.5, q.r.div(max(q.g, 0.05))))); };
   const px = vec2(1).div(uA.res), rr = uA.cellPx.y.mul(0.9);                // intorno: niente alone sfocato attorno alle pietre nuove
   let near = freshAt(screenUV);
   for (let k = 0; k < 8; k++) near = max(near, freshAt(screenUV.add(vec2(Math.cos(k * 0.785398), Math.sin(k * 0.785398)).mul(rr).mul(px))));

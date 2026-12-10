@@ -42,3 +42,7 @@ Parametri live in `window.rockGrowth.params.ascii` (cambiano subito, senza ricar
 `enabled` (true; con `false` la scena torna com'era), `delay` (2 s), `fade` (0.7 s), `opacity` (0.7), `blurStart` (10 s), `blurEnd` (15 s), `blurMax` (1.3 = raggio massimo della sfocatura, in celle), `minVisible` (0.35 = intensita' minima del testo sfocato), `cell` (11 = altezza cella in pixel), `gamma`, `lumLow`, `lumHigh` (curva luminosita' -> carattere), `boost`, `saturation` (colore dei caratteri).
 
 Prestazioni: `?taps=N` (default 6) = prelievi per la sfocatura; piu' basso = piu' leggero. `await window.rockGrowth.bench(40)` misura i millisecondi medi per fotogramma. Su un Mac con GPU Apple, a 2048x1536 pixel e ~22000 pietre, misurato: 0.6 ms senza ASCII, 2.4 ms con 5 prelievi, 3.9 ms con 9 prelievi (il default 6 sta in mezzo, circa 2 ms in piu'). Se rallenta: celle piu' grandi (`cell`) o meno prelievi.
+
+## Ordine invertito: nitida -> sfocata -> ASCII (branch `ascii-dopo-sfocatura`)
+
+Una pietra nasce nitida, tra 2 e 8 s (`params.stoneBlur.start/end`) si sfoca, e da 9 s (`params.ascii.delay`) si trasforma in testo ASCII nitido. Il testo non si sfoca piu' (`ascii.blurMax = 0`). Per tornare a prima: `stoneBlur` = {start:1, end:3}, `ascii.delay = 2`, `ascii.blurStart = 10`, `ascii.blurEnd = 15`, `ascii.blurMax = 1.3`.
