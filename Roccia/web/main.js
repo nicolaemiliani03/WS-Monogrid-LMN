@@ -21,8 +21,8 @@ import { createSilhouetteSource } from './tracker/silhouette-source.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
-  MAX: +new URLSearchParams(location.search).get('max') || 60000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Prova ?max=100000 se la scheda grafica regge
-  perMeter: 150,         // frammenti per metro di movimento
+  MAX: +new URLSearchParams(location.search).get('max') || 100000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Se gli FPS calano prova ?max=60000
+  perMeter: 300,         // frammenti per metro di movimento (quantita' di pietre: piu' alto = piu' pietre)
   stillRate: 0,          // fermi = non genera
   spread: 0.22,          // larghezza della dorsale (m)
   depth: 0.55,           // spessore in profondita' (m)
@@ -35,7 +35,7 @@ const P = {
   texScale: 4.0,         // ripetizioni della texture per metro (grana visibile sul frammento)
   frontZ: 0.7,           // piano dei frammenti appena nati (piu' vicino alla camera)
   backDepth: 5.0,        // quanto arretrano al massimo (m)
-  tauN: 5000,            // SFOCATURA PROGRESSIVA: dopo ~tauN pietre nuove generate una pietra e' sfocata a ~63% (piu' alto = si sfoca piu' lentamente)
+  tauN: 10000,            // SFOCATURA PROGRESSIVA: dopo ~tauN pietre nuove generate una pietra e' sfocata a ~63% (piu' alto = si sfoca piu' lentamente)
   blur: 9,               // intensita' della sfocatura sullo sfondo
   fog: 0.2,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1): basso = restano ben visibili anche se sfocati
   // scheletro delle persone (camera): un pennello per punto importante del corpo
