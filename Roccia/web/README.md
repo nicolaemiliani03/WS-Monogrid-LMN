@@ -12,3 +12,8 @@
 - Nessun testo in pagina. Un cursore "fantasma" disegna il primo tratto finche' non tocchi nulla. R = reset.
 - Tracking: `window.rockGrowth.setTrackers([[x,y],...])` (coordinate 0..1 come MediaPipe), un pennello per persona.
 - Parametri live: `window.rockGrowth.params` (perMeter, spread, depth, length, texScale, ...)
+
+## Camera (Silhouette Tracker)
+Il tracker di persone (branch `silhouette-tracker`) è integrato in `tracker/` come JavaScript puro. Ogni persona inquadrata
+guida una dorsale con ID stabile. Attivalo col pulsante «Attiva camera», col tasto `C` o con `?cam=1` (Chrome/Edge).
+Tasto `D` = mostra/nascondi l'anteprima delle sagome. Il mouse continua a funzionare in parallelo.

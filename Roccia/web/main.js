@@ -17,6 +17,7 @@ import { float, vec3, attribute, uniform, clamp, pow, mix, texture, triplanarTex
          positionLocal, positionGeometry, normalGeometry, smoothstep, dot } from 'three/tsl';
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
+import { createSilhouetteSource } from './tracker/silhouette-source.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
@@ -322,6 +323,61 @@ window.rockGrowth = {
   reset: resetSim, params: P, sim, pools, camera, get total() { return total; },
 };
 addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
+
+// ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)
+// Ogni persona inquadrata = una dorsale: il suo centro (specchiato, 0..1) guida un pennello con ID stabile.
+// Si attiva con il pulsante in basso a sinistra, col tasto C, oppure aprendo la pagina con ?cam=1. Tasto D = anteprima.
+const camVideo = document.createElement('video');
+camVideo.muted = true; camVideo.playsInline = true;
+const dbg = document.createElement('canvas');
+dbg.width = 224; dbg.height = 168;
+Object.assign(dbg.style, { position: 'fixed', left: '16px', top: 'auto', right: 'auto', bottom: '16px', width: '224px', height: '168px', zIndex: 5,
+  borderRadius: '8px', background: '#000a', display: 'none', pointerEvents: 'none', transform: 'none' });
+dbg.style.position = 'fixed';
+document.body.append(dbg);
+const dctx = dbg.getContext('2d');
+const camBtn = document.createElement('button');
+camBtn.textContent = 'Attiva camera';
+Object.assign(camBtn.style, { position: 'fixed', left: '16px', bottom: '16px', zIndex: 6, font: '500 13px "Helvetica Neue", Arial, sans-serif',
+  padding: '9px 16px', border: '1px solid #2b2f30', borderRadius: '999px', background: 'rgba(255,255,255,.7)', color: '#2b2f30', cursor: 'pointer' });
+document.body.append(camBtn);
+
+let camSeen = new Set();
+function onSilhouettes(list) {
+  touch();
+  camSeen.clear();
+  for (const s of list) {
+    if (s.waiting) continue;                                   // coperta da un'altra persona: non spinge
+    const id = 'p' + s.id;
+    setBrush(id, ndcToWorld(s.centroid.x, s.centroid.y), 1);
+    camSeen.add(id);
+  }
+  for (const id of [...sim.brushes.keys()]) if (id.startsWith('p') && !camSeen.has(id)) setBrush(id, null);
+  // anteprima: sagome e rettangoli
+  dctx.clearRect(0, 0, dbg.width, dbg.height);
+  dctx.fillStyle = 'rgba(0,0,0,.45)'; dctx.fillRect(0, 0, dbg.width, dbg.height);
+  for (const s of list) {
+    dctx.strokeStyle = s.waiting ? '#ff9' : '#7df';
+    dctx.strokeRect(s.bbox.x * dbg.width, s.bbox.y * dbg.height, s.bbox.w * dbg.width, s.bbox.h * dbg.height);
+    dctx.fillStyle = '#fff'; dctx.fillText('#' + s.id, s.bbox.x * dbg.width + 3, s.bbox.y * dbg.height + 11);
+    dctx.beginPath(); dctx.arc(s.centroid.x * dbg.width, s.centroid.y * dbg.height, 3, 0, 7); dctx.fill();
+  }
+}
+const cam = createSilhouetteSource(onSilhouettes);
+cam.params.showVideo = false;
+async function startCam() {
+  camBtn.textContent = 'Caricamento…'; camBtn.disabled = true;
+  await cam.start(camVideo);
+  if (cam.status.value === 'running') { camBtn.style.display = 'none'; dbg.style.display = 'block'; }
+  else { camBtn.disabled = false; camBtn.textContent = cam.errorMessage.value || 'Riprova camera'; }
+}
+camBtn.addEventListener('click', startCam);
+addEventListener('keydown', (e) => {
+  if (e.key === 'c') startCam();
+  if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
+});
+window.silhouetteCam = cam;
+if (new URLSearchParams(location.search).get('cam') === '1') startCam();
 
 // ------------------------------------------------------------------ intro: un cursore "fantasma" disegna il primo tratto
 const ghost = brush('ghost');
