@@ -57,7 +57,7 @@ const P = {
   },
   // scheletro delle persone (camera): un pennello per punto importante del corpo
   skeleton: {
-    joints: { mani: 1.0, piedi: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
+    joints: { mani: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
     minVis: 0.5,         // visibilita' minima di un punto (0..1): sotto, il suo pennello si spegne
     total: 2.5,        // roccia totale per persona: si divide tra i punti attivi (5 pennelli != 5 volte piu' roccia)
     deadZone: 0.004,     // un punto deve spostarsi di almeno tanti metri per muovere il pennello (toglie il tremolio)
@@ -157,7 +157,8 @@ const life = grow.mul(float(1).sub(dead.mul(dead)));
 const uTotal = uniform(0);
 const nSeq = attribute('aSeq', 'float');
 const newer = clamp(uTotal.sub(nSeq), 0, 1e7);
-const back = float(1).sub(exp(newer.negate().div(P.tauN)));                  // 0 = davanti (nitido), 1 = in fondo (sfocato)
+// le pietre appena nate restano NITIDE: la sfocatura parte solo dopo ~1-3 s dalla nascita (anche se ne nascono tante di nuove)
+const back = float(1).sub(exp(newer.negate().div(P.tauN))).mul(smoothstep(1.0, 3.0, age));   // 0 = davanti (nitido), 1 = in fondo (sfocato)
 const dBack = back.mul(P.backDepth);
 const kPersp = float(CAM_Z).add(dBack).div(float(CAM_Z));                    // compensa la prospettiva: stessa posizione e dimensione apparenti
 // NB: in Three.js l'instancing e' gia' applicato quando positionNode viene valutato -> positionLocal e' in spazio mondo.
@@ -388,7 +389,7 @@ addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
 
 // ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)
 // Ogni persona inquadrata = uno SCHELETRO (33 punti di MediaPipe, specchiati, 0..1): ogni punto importante
-// (mani, piedi, busto) guida un pennello con ID stabile 'p<ID>:<nome>'.
+// (mani e busto) guida un pennello con ID stabile 'p<ID>:<nome>'.
 // Si attiva con il pulsante in basso a sinistra, col tasto C, oppure aprendo la pagina con ?cam=1. Tasto D = anteprima.
 const camVideo = document.createElement('video');
 camVideo.muted = true; camVideo.playsInline = true;
@@ -409,13 +410,11 @@ document.body.append(camBtn);
 const JOINTS = [
   { n: 'mano15', g: 'mani', pts: [15] },         // polsi
   { n: 'mano16', g: 'mani', pts: [16] },
-  { n: 'piede27', g: 'piedi', pts: [27] },       // caviglie
-  { n: 'piede28', g: 'piedi', pts: [28] },
   { n: 'busto', g: 'busto', pts: [11, 12, 23, 24] }, // centro del busto: punto medio tra spalle e anche
 ];
 // "ossa" (coppie di punti): solo il contorno del busto (spalle e anche). Testa, braccia e gambe non vengono lette.
 const BONES = [[11, 12], [12, 24], [24, 23], [23, 11]];
-// linee disegnate nell'anteprima: solo il contorno del busto (mani e piedi sono punti)
+// linee disegnate nell'anteprima: solo il contorno del busto (le mani sono punti)
 const DRAW_BONES = BONES;
 const idColor = (id) => `hsl(${(id * 67) % 360} 90% 65%)`;
 // media dei punti (se uno non e' abbastanza visibile -> null)
