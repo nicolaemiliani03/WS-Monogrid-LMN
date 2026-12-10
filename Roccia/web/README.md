@@ -26,3 +26,6 @@ Tasto `D` = mostra/nascondi l'anteprima delle sagome. Il mouse continua a funzio
 - **Lungo le ossa**: `bones: true` aggiunge 4 pennelli a meta' dei lati del busto (spalle, fianchi); `bonesGain` regola quanta roccia. Default `false`: costa un po' di FPS.
 - Tasto `D`: l'anteprima mostra solo il contorno del busto e i punti di mani e piedi (colore per ID, tratteggiato se la persona e' in attesa).
 - **Prova senza webcam**: `?sim=skeleton` = due persone finte (una cammina e muove braccia e gambe, l'altra alza e abbassa una mano) che usano la stessa funzione dei dati reali.
+
+- **Durata della scia**: `window.rockGrowth.params.life` = `[min, max]` secondi (default `[8, 14]`); dopo questo tempo il frammento si dissolve e libera il posto. `0` = non svanisce mai. `tau` regola quanto in fretta arretra.
+- **Reattivita**: `speedBoost` (piu veloce e il punto, piu roccia per metro), `growTime` e `delay` brevi (la roccia risponde subito), `skeleton.total` (roccia per persona) e `skeleton.deadZone` (piu piccola = reagisce ai movimenti piu piccoli).

@@ -27,21 +27,23 @@ const P = {
   spread: 0.22,          // larghezza della dorsale (m)
   depth: 0.55,           // spessore in profondita' (m)
   length: [0.05, 0.36],  // lunghezza dei frammenti (m)
-  growTime: [0.7, 2.0],  // crescita (s)
-  delay: [0, 0.35],      // nascita sfalsata (s)
+  growTime: [0.35, 1.0], // crescita (s): breve, cosi' la roccia risponde subito al movimento
+  delay: [0, 0.15],      // nascita sfalsata (s)
+  life: [8, 14],         // DURATA DELLA SCIA (s): dopo questo tempo il frammento si dissolve (0 = non svanisce mai)
+  speedBoost: 1.5,       // reattivita': piu' il punto e' veloce, piu' roccia per metro (0 = proporzionale solo allo spazio)
   kidsChance: 0.55,
   texScale: 4.0,         // ripetizioni della texture per metro (grana visibile sul frammento)
   frontZ: 0.7,           // piano dei frammenti appena nati (piu' vicino alla camera)
   backDepth: 5.0,        // quanto arretrano al massimo (m)
-  tau: 30,               // tempo caratteristico di arretramento (s): ~metà in 20 s, quasi tutto in 90 s
+  tau: 10,               // tempo caratteristico di arretramento (s): con scia breve arretra e sfuma mentre svanisce
   blur: 9,               // intensita' della sfocatura sullo sfondo
   fog: 0.5,              // quanto i frammenti vecchi sfumano nel colore dello sfondo (0..1)
   // scheletro delle persone (camera): un pennello per punto importante del corpo
   skeleton: {
     joints: { mani: 1.0, piedi: 1.0, busto: 1.0 },   // guadagno per gruppo di punti (0 = spento)
     minVis: 0.5,         // visibilita' minima di un punto (0..1): sotto, il suo pennello si spegne
-    total: 0.4,        // roccia totale per persona: si divide tra i punti attivi (6 pennelli != 6 volte piu' roccia)
-    deadZone: 0.012,     // un punto deve spostarsi di almeno tanti metri per muovere il pennello (toglie il tremolio)
+    total: 1.0,        // roccia totale per persona: si divide tra i punti attivi (5 pennelli != 5 volte piu' roccia)
+    deadZone: 0.004,     // un punto deve spostarsi di almeno tanti metri per muovere il pennello (toglie il tremolio)
     useCenter: false,    // pennello al centro della sagoma, come prima
     centro: 1.0,         // guadagno del pennello al centro
     bones: false,        // roccia anche lungo le ossa (pennelli a meta' di braccia, gambe, tronco)
@@ -215,7 +217,7 @@ function spawnShard(px, py, pz, dir, length, delay) {
   pool.O[i * 3] = px; pool.O[i * 3 + 1] = py; pool.O[i * 3 + 2] = pz;
   pool.T[i * 3] = sim.time + delay;
   pool.T[i * 3 + 1] = pick(P.growTime) * (0.55 + length * 2.2);
-  pool.T[i * 3 + 2] = 1e9;
+  pool.T[i * 3 + 2] = P.life && P.life[1] > 0 ? sim.time + delay + pick(P.life) : 1e9;   // morte programmata (durata scia)
   pool.used[i] = 1;
   pool.color[i * 3] = Math.floor(Math.random() * 3); pool.color[i * 3 + 1] = length; pool.color[i * 3 + 2] = Math.random();
   pool.dirty = true;
@@ -256,7 +258,10 @@ function stepBrush(b, dt) {
   const seg = b.pos.distanceTo(b.prev);
   const moved = seg < viewW * 0.8 ? seg : 0;                   // ignora i salti di ingresso
   if (moved > 1e-5) b.tan.subVectors(b.pos, b.prev).multiplyScalar(1 / moved);
-  b.budget += moved * P.perMeter * b.gain + P.stillRate * dt;
+  // reattivita': piu' il punto e' veloce, piu' roccia per metro (velocita' di riferimento = un quarto di schermo al secondo)
+  const speed = dt > 0 ? moved / dt : 0;
+  const boost = 1 + P.speedBoost * Math.min(speed / (viewW * 0.25), 3);
+  b.budget += moved * P.perMeter * b.gain * boost + P.stillRate * dt;
   let guard = 0;
   while (b.budget >= 1 && guard++ < 260) {
     b.budget -= 1;
@@ -268,8 +273,18 @@ function stepBrush(b, dt) {
   b.prev.copy(b.pos);
 }
 
+let sweepAt = 0;
 function stepSim(dt) {
   sim.time += dt;
+  // libera gli slot dei frammenti gia' dissolti (la dissolvenza dura 2.5 s) per riusarli
+  if (sim.time >= sweepAt) {
+    sweepAt = sim.time + 0.5;
+    for (const p of pools) {
+      for (let i = 0; i < p.max; i++) {
+        if (p.used[i] && p.T[i * 3 + 2] + 2.5 < sim.time) { p.used[i] = 0; p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; p.dirty = true; }
+      }
+    }
+  }
   for (const b of sim.brushes.values()) if (b.active) stepBrush(b, dt);
   for (const p of pools) if (p.dirty) {
     p.mesh.instanceMatrix.needsUpdate = true;
@@ -279,7 +294,7 @@ function stepSim(dt) {
   uTime.value = sim.time;
 }
 function resetSim() {
-  sim.time = 0; total = 0; sim.brushes.clear();
+  sim.time = 0; sweepAt = 0; total = 0; sim.brushes.clear();
   for (const p of pools) { for (let i = 0; i < p.max; i++) { p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; } p.used.fill(0); p.cursor = 0; p.aT.needsUpdate = true; }
 }
 
