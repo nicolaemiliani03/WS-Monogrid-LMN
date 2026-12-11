@@ -222,7 +222,7 @@ for (let v = 0; v < VARIANTS; v++) {
   const max = Math.floor(P.MAX / VARIANTS);
   const geo = makeShard(v + 3);
   const pool = {
-    max, cursor: 0, geo, dirty: false,
+    max, cursor: 0, n: 0, geo, dirty: false,   // n = posti occupati
     T: new Float32Array(max * 3), used: new Uint8Array(max), color: new Float32Array(max * 3),   // T = (nascita, durata, morte)
     O: new Float32Array(max * 3),
     seq: new Float32Array(max),                                                                // ordine di nascita (numero progressivo)
@@ -253,16 +253,13 @@ const _X = new THREE.Vector3(1, 0, 0);
 
 function spawnShard(px, py, pz, dir, length, delay) {
   const pool = pools[(Math.random() * VARIANTS) | 0];
+  if (pool.n >= pool.max) return false;        // pieno: le pietre non si ritirano mai, finche' non premi R niente di nuovo
   let i = -1;
   for (let k = 0; k < pool.max; k++) {
     const j = (pool.cursor + k) % pool.max;
     if (!pool.used[j]) { i = j; pool.cursor = (j + 1) % pool.max; break; }
   }
-  if (i < 0) {                                  // pieno: il piu' vecchio inizia a ritirarsi (nessuno scatto)
-    const j = pool.cursor; pool.cursor = (j + 1) % pool.max;
-    pool.T[j * 3 + 2] = sim.time; pool.used[j] = 0; pool.dirty = true;
-    return false;
-  }
+  if (i < 0) return false;
   _q.setFromUnitVectors(_X, dir);
   _q2.setFromAxisAngle(dir, Math.random() * Math.PI * 2);
   _q.premultiply(_q2);
@@ -274,7 +271,7 @@ function spawnShard(px, py, pz, dir, length, delay) {
   pool.T[i * 3] = sim.time + delay;
   pool.T[i * 3 + 1] = pick(P.growTime) * (0.55 + length * 2.2);
   pool.T[i * 3 + 2] = P.life && P.life[1] > 0 ? sim.time + delay + pick(P.life) : 1e9;   // morte programmata (durata scia)
-  pool.used[i] = 1;
+  pool.used[i] = 1; pool.n++;
   pool.seq[i] = total;
   pool.color[i * 3] = Math.floor(Math.random() * 3); pool.color[i * 3 + 1] = length; pool.color[i * 3 + 2] = Math.random();
   pool.dirty = true;
@@ -338,7 +335,7 @@ function stepSim(dt) {
     sweepAt = sim.time + 0.5;
     for (const p of pools) {
       for (let i = 0; i < p.max; i++) {
-        if (p.used[i] && p.T[i * 3 + 2] + 2.5 < sim.time) { p.used[i] = 0; p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; p.dirty = true; }
+        if (p.used[i] && p.T[i * 3 + 2] + 2.5 < sim.time) { p.used[i] = 0; p.n--; p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; p.dirty = true; }
       }
     }
   }
@@ -353,7 +350,7 @@ function stepSim(dt) {
 }
 function resetSim() {
   sim.time = 0; sweepAt = 0; total = 0; sim.brushes.clear();
-  for (const p of pools) { for (let i = 0; i < p.max; i++) { p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; } p.used.fill(0); p.cursor = 0; p.aT.needsUpdate = true; }
+  for (const p of pools) { for (let i = 0; i < p.max; i++) { p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; } p.used.fill(0); p.n = 0; p.cursor = 0; p.aT.needsUpdate = true; }
 }
 
 // ------------------------------------------------------------------ input: movimento + scorrimento
