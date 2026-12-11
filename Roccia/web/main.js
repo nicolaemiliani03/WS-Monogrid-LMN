@@ -436,7 +436,7 @@ window.rockGrowth = {
 };
 
 // ------------------------------------------------------------------ frasi al centro (a turno)
-P.frasi = { ogni: 12, visibile: 6, dissolvenza: 1 };   // secondi, modificabili dalla console
+P.frasi = { ogni: 20, visibile: 6, dissolvenza: 1 };   // secondi, modificabili dalla console
 const FRASI = [
   'WHAT HAPPENS WHEN PEOPLE<br><span class="g">MERGE</span> WITH <span class="g">SAN MARINO</span>?',
   'EVERY<br><span class="g">PRESENCE MATTERS</span>',
