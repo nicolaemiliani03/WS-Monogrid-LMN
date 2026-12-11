@@ -559,6 +559,7 @@ addEventListener('keydown', (e) => {
   if (e.key === '0') orbit.reset();
   if (e.key === 'z') { imu.rezero(); orbit.reset(); }   // riazzera la posizione del sensore
   if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
+  if (e.key === 'i') imuBtn.style.display = imuBtn.style.display === 'none' ? '' : 'none';   // nascondi/mostra il pulsante IMU
 });
 window.silhouetteCam = cam;
 const qs = new URLSearchParams(location.search);
