@@ -407,13 +407,41 @@ addEventListener('wheel', (e) => {
 // API tracking: window.rockGrowth.setTrackers([[x,y], ...]) con x,y normalizzati 0..1 (MediaPipe); un pennello per indice.
 const seen = new Set();
 const hudUsers = document.getElementById('hud-users'), hudCounter = document.getElementById('hud-counter');
-const everSeen = new Set();
+// Contatore con conferma: un id nuovo conta solo dopo `confirm` s visibile (non waiting) senza interruzioni;
+// se arriva mentre c'e' un "posto libero" (id gia' contato sparito da meno di `grace` s) e' la stessa persona che ritorna.
+function makeCounter() {
+  const pending = new Map(), counted = new Map(), seats = [];   // pending: id -> t inizio; counted: id -> 'active'|'gone'; seats: [{id, t}]
+  let counter = 0;
+  return {
+    get counter() { return counter; },
+    update(list, now, confirm, grace) {
+      const active = new Set();
+      for (const s of list) if (!s.waiting) active.add(s.id);
+      for (const id of [...pending.keys()]) if (!active.has(id)) pending.delete(id);
+      for (const [id, st] of counted) {
+        if (!active.has(id)) { if (st === 'active') { counted.set(id, 'gone'); seats.push({ id, t: now }); } }
+        else if (st === 'gone') { counted.set(id, 'active'); const i = seats.findIndex(x => x.id === id); if (i >= 0) seats.splice(i, 1); }
+      }
+      for (const id of active) {
+        if (counted.has(id)) continue;
+        if (!pending.has(id)) { pending.set(id, now); continue; }
+        if (now - pending.get(id) < confirm * 1000) continue;
+        pending.delete(id);
+        while (seats.length && now - seats[0].t > grace * 1000) { counted.delete(seats[0].id); seats.shift(); }
+        if (seats.length) { counted.delete(seats[0].id); seats.shift(); } else counter++;
+        counted.set(id, 'active');
+      }
+      return { users: active.size, counter };
+    },
+  };
+}
+const counterState = makeCounter();
 function updateStats(list) {
-  let users = 0;
-  for (const s of list) { everSeen.add(s.id); if (!s.waiting) users++; }
-  window.rockGrowth.stats = { users, counter: everSeen.size };
-  if (hudUsers) hudUsers.textContent = users;
-  if (hudCounter) hudCounter.textContent = everSeen.size;
+  const c = window.rockGrowth.params.counter;
+  const st = counterState.update(list, performance.now(), +c.confirm, +c.grace);
+  window.rockGrowth.stats = st;
+  if (hudUsers) hudUsers.textContent = st.users;
+  if (hudCounter) hudCounter.textContent = st.counter;
 }
 window.rockGrowth = {
   stats: { users: 0, counter: 0 },
@@ -423,7 +451,7 @@ window.rockGrowth = {
     for (const id of [...sim.brushes.keys()]) if (id.startsWith('t') && !seen.has(id)) setBrush(id, null);
   },
   advance(seconds) { for (let t = 0; t < seconds; t += 1 / 30) stepSim(1 / 30); },   // per test/anteprime
-  reset: resetSim, params: P, sim, pools, camera, orbit, ndcToWorld, get total() { return total; },
+  reset: resetSim, params: Object.assign(P, { counter: { confirm: 2, grace: 5 } }), sim, pools, camera, orbit, ndcToWorld, get total() { return total; },
 };
 addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
 
