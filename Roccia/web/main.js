@@ -434,6 +434,34 @@ window.rockGrowth = {
   advance(seconds) { for (let t = 0; t < seconds; t += 1 / 30) stepSim(1 / 30); },   // per test/anteprime
   reset: resetSim, params: P, sim, pools, camera, orbit, ndcToWorld, get total() { return total; },
 };
+
+// ------------------------------------------------------------------ frasi al centro (a turno)
+P.frasi = { ogni: 20, visibile: 6, dissolvenza: 1 };   // secondi, modificabili dalla console
+const FRASI = [
+  'WHAT HAPPENS WHEN PEOPLE<br><span class="g">MERGE</span> WITH <span class="g">SAN MARINO</span>?',
+  'EVERY<br><span class="g">PRESENCE MATTERS</span>',
+  "LET'S FIND OUT WHAT<br>WE'VE <span class=\"g\">CREATED TOGETHER</span>",
+  '<span class="g">TAKE THE CONTROLLER</span><br>AND TRY IT OUT',
+];
+const fraseEl = document.getElementById('frase');
+let fraseTimer = 0, fraseIdx = 0, fraseLast = performance.now();
+function mostraFrase(n) {
+  if (!fraseEl) return;
+  const { visibile, dissolvenza } = P.frasi;
+  clearTimeout(fraseTimer);
+  fraseEl.innerHTML = FRASI[((n % FRASI.length) + FRASI.length) % FRASI.length];
+  fraseEl.style.transition = `opacity ${dissolvenza}s linear`;
+  void fraseEl.offsetWidth;
+  fraseEl.style.opacity = '1';
+  fraseTimer = setTimeout(() => { fraseEl.style.opacity = '0'; }, Math.max(0, visibile - dissolvenza) * 1000);
+}
+window.rockGrowth.mostraFrase = mostraFrase;
+setInterval(() => {
+  if (performance.now() - fraseLast < P.frasi.ogni * 1000) return;   // 'ogni' letto a ogni controllo
+  fraseLast = performance.now();
+  mostraFrase(fraseIdx++);
+}, 200);
+
 addEventListener('keydown', (e) => { if (e.key === 'r') { resetSim(); resetCounter(); } });
 
 // ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)

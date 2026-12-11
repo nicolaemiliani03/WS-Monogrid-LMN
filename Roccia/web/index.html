@@ -25,6 +25,9 @@
   .hud-stats { right: 2.34vw; top: 6vh; width: clamp(170px, 17.7vw, 520px); font-size: clamp(16px, 1.56vw, 48px); line-height: 1.35; text-transform: uppercase; display: grid; grid-template-columns: 1fr auto; column-gap: 1em; }
   .hud-stats b { color: #22ff4a; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 
+  .frase { left: 50%; top: 52.5vh; transform: translate(-50%, -50%); width: 90vw; text-align: center; font-size: clamp(16px, 1.67vw, 64px); line-height: 1.5; letter-spacing: -0.01em; text-transform: uppercase; opacity: 0; transition: opacity 1s linear; }
+  .frase .g { color: #22ff4a; }
+
   #fallback { display: none; position: fixed; inset: 0; place-items: center; text-align: center; padding: 40px; z-index: 3; }
   @media (max-width: 640px) { header { left: 20px; right: 20px; } .hero { left: 20px; bottom: 28px; } .hint { display: none; } }
 </style>
@@ -42,6 +45,7 @@
 <div class="vignette"></div>
 <div class="hud hud-title">merge<span>.sm</span></div>
 <div class="hud hud-stats"><div>Users</div><b id="hud-users">0</b><div>Counter</div><b id="hud-counter">0</b></div>
+<div class="hud frase" id="frase"></div>
 <div id="fallback"><p>Questo browser non supporta WebGPU né WebGL2.</p></div>
 <script type="module" src="./main.js"></script>
 </body>
