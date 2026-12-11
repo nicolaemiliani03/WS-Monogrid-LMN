@@ -23,7 +23,7 @@ import { createImuInput } from './imu-input.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
-  MAX: +new URLSearchParams(location.search).get('max') || 100000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Se gli FPS calano prova ?max=60000
+  MAX: +new URLSearchParams(location.search).get('max') || 250000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Se gli FPS calano prova ?max=100000
   perMeter: 300,         // frammenti per metro di movimento (quantita' di pietre: piu' alto = piu' pietre)
   stillRate: 0,          // fermi = non genera
   spread: 0.22,          // larghezza della dorsale (m)
