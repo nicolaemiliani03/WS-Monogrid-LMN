@@ -609,6 +609,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
   if (e.key === 'm') { sound.unlock(); soundBtn.textContent = sound.toggleMute() ? 'Suono: off' : 'Suono: on'; }
   if (e.key === 'i') imuBtn.style.display = imuBtn.style.display === 'none' ? '' : 'none';   // nascondi/mostra il pulsante IMU
+  if (e.key === 's') soundBtn.style.display = soundBtn.style.display === 'none' ? '' : 'none';   // nascondi/mostra il pulsante Suono
 });
 window.silhouetteCam = cam;
 const qs = new URLSearchParams(location.search);
