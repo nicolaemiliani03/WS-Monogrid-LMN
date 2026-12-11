@@ -406,7 +406,17 @@ addEventListener('wheel', (e) => {
 
 // API tracking: window.rockGrowth.setTrackers([[x,y], ...]) con x,y normalizzati 0..1 (MediaPipe); un pennello per indice.
 const seen = new Set();
+const hudUsers = document.getElementById('hud-users'), hudCounter = document.getElementById('hud-counter');
+const everSeen = new Set();
+function updateStats(list) {
+  let users = 0;
+  for (const s of list) { everSeen.add(s.id); if (!s.waiting) users++; }
+  window.rockGrowth.stats = { users, counter: everSeen.size };
+  if (hudUsers) hudUsers.textContent = users;
+  if (hudCounter) hudCounter.textContent = everSeen.size;
+}
 window.rockGrowth = {
+  stats: { users: 0, counter: 0 },
   setTrackers(pts) {
     touch(); seen.clear();
     pts.forEach(([x, y], k) => { setBrush('t' + k, ndcToWorld(x, y)); seen.add('t' + k); });
@@ -457,6 +467,7 @@ function skPoint(sk, idx, minVis) {
 let camSeen = new Set();
 function onSilhouettes(list) {
   touch();
+  updateStats(list);
   camSeen.clear();
   const K = P.skeleton;
   for (const s of list) {
