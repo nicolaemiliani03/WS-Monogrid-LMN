@@ -20,10 +20,11 @@ import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { createSilhouetteSource } from './tracker/silhouette-source.js';
 import { createOrbit } from './orbit.js';
 import { createImuInput } from './imu-input.js';
+import { createSound } from './sound.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
-  MAX: +new URLSearchParams(location.search).get('max') || 250000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Se gli FPS calano prova ?max=100000
+  MAX: +new URLSearchParams(location.search).get('max') || 1000000,   // frammenti totali (oltre, i piu' vecchi si ritirano). Se gli FPS calano prova ?max=400000
   perMeter: 300,         // frammenti per metro di movimento (quantita' di pietre: piu' alto = piu' pietre)
   stillRate: 0,          // fermi = non genera
   spread: 0.22,          // larghezza della dorsale (m)
@@ -327,6 +328,8 @@ function stepBrush(b, dt) {
   b.prev.copy(b.pos);
 }
 
+const sound = createSound();
+let lastTotal = 0;
 let sweepAt = 0;
 function stepSim(dt) {
   sim.time += dt;
@@ -347,9 +350,10 @@ function stepSim(dt) {
   }
   uTime.value = sim.time;
   uTotal.value = total;
+  sound.feed(total - lastTotal, dt); lastTotal = total;   // suono delle nuove pietre
 }
 function resetSim() {
-  sim.time = 0; sweepAt = 0; total = 0; sim.brushes.clear();
+  sim.time = 0; sweepAt = 0; total = 0; lastTotal = 0; sim.brushes.clear();
   for (const p of pools) { for (let i = 0; i < p.max; i++) { p.T[i * 3] = 1e9; p.T[i * 3 + 2] = 1e9; } p.used.fill(0); p.n = 0; p.cursor = 0; p.aT.needsUpdate = true; }
 }
 
@@ -588,11 +592,22 @@ Object.assign(imuBtn.style, { position: 'fixed', left: '150px', bottom: '16px', 
 document.body.append(imuBtn);
 imuBtn.addEventListener('click', async () => { if (!imu.connected) await imu.connect(); });
 
+// ---- suono: si attiva al primo click/tasto (regola dei browser); il pulsante o il tasto M lo silenziano
+const soundBtn = document.createElement('button');
+soundBtn.textContent = 'Suono: on';
+Object.assign(soundBtn.style, { position: 'fixed', left: '290px', bottom: '16px', zIndex: 6, font: '500 13px "Helvetica Neue", Arial, sans-serif',
+  padding: '9px 16px', border: '1px solid #55595a', borderRadius: '999px', background: 'rgba(20,20,20,.75)', color: '#e6e6e6', cursor: 'pointer' });
+document.body.append(soundBtn);
+soundBtn.addEventListener('click', () => { sound.unlock(); soundBtn.textContent = sound.toggleMute() ? 'Suono: off' : 'Suono: on'; });
+for (const ev of ['pointerdown', 'keydown', 'touchstart']) addEventListener(ev, () => sound.unlock(), { passive: true });
+window.rockGrowth.sound = sound;
+
 addEventListener('keydown', (e) => {
   if (e.key === 'c') startCam();
   if (e.key === '0') orbit.reset();
   if (e.key === 'z') { imu.rezero(); orbit.reset(); }   // riazzera la posizione del sensore
   if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
+  if (e.key === 'm') { sound.unlock(); soundBtn.textContent = sound.toggleMute() ? 'Suono: off' : 'Suono: on'; }
   if (e.key === 'i') imuBtn.style.display = imuBtn.style.display === 'none' ? '' : 'none';   // nascondi/mostra il pulsante IMU
 });
 window.silhouetteCam = cam;
