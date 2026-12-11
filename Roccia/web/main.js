@@ -19,6 +19,7 @@ import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { createSilhouetteSource } from './tracker/silhouette-source.js';
 import { createOrbit } from './orbit.js';
+import { createImuInput } from './imu-input.js';
 
 // ------------------------------------------------------------------ parametri
 const P = {
@@ -128,6 +129,12 @@ function updateCamera(dt) {
   camera.position.set(R * Math.sin(yaw) * cp, R * Math.sin(pitch), pz + R * Math.cos(yaw) * cp);
   camera.lookAt(0, 0, pz);
 }
+
+// IMU: stessa interfaccia del cursore, orbit.setTarget(x, y). ?imu=sim per provare senza Arduino.
+const imu = createImuInput({
+  onTarget: (x, y) => orbit.setTarget(x, y),
+  onStatus: (s) => { if (typeof imuBtn !== 'undefined') imuBtn.textContent = s === 'connesso' ? 'IMU connessa' : s === 'simulazione' ? 'IMU (simulata)' : s === 'disconnesso' ? 'Connetti IMU' : s; },
+});
 
 // ------------------------------------------------------------------ texture (grana della pietra)
 const loader = new THREE.TextureLoader();
@@ -374,7 +381,7 @@ const touch = () => { if (!interacted) { interacted = true; document.body.classL
 addEventListener('pointermove', (e) => {
   touch();
   last = { x: e.clientX / innerWidth, y: e.clientY / innerHeight };
-  orbit.setTarget(last.x * 2 - 1, last.y * 2 - 1);                          // la vista legge solo questo (poi si potra' sostituire con l'IMU)
+  if (!imu.connected) orbit.setTarget(last.x * 2 - 1, last.y * 2 - 1);     // con l'IMU attivo la vista non segue piu' il cursore
   if (P.view.mouseBrushWithCam || cam.status.value !== 'running') setBrush('mouse', ndcToWorld(last.x, last.y));
   else setBrush('mouse', null);                                              // webcam accesa: il mouse non fa nascere roccia
 });
@@ -527,13 +534,24 @@ async function startCam() {
   else { camBtn.disabled = false; camBtn.textContent = cam.errorMessage.value || 'Riprova camera'; }
 }
 camBtn.addEventListener('click', startCam);
+
+// ---- IMU (Arduino Nano + MPU6050) al posto del cursore per ruotare la scena
+const imuBtn = document.createElement('button');
+imuBtn.textContent = 'Connetti IMU';
+Object.assign(imuBtn.style, { position: 'fixed', left: '150px', bottom: '16px', zIndex: 6, font: '500 13px "Helvetica Neue", Arial, sans-serif',
+  padding: '9px 16px', border: '1px solid #55595a', borderRadius: '999px', background: 'rgba(20,20,20,.75)', color: '#e6e6e6', cursor: 'pointer' });
+document.body.append(imuBtn);
+imuBtn.addEventListener('click', async () => { if (!imu.connected) await imu.connect(); });
+
 addEventListener('keydown', (e) => {
   if (e.key === 'c') startCam();
   if (e.key === '0') orbit.reset();
+  if (e.key === 'z') { imu.rezero(); orbit.reset(); }   // riazzera la posizione del sensore
   if (e.key === 'd') dbg.style.display = dbg.style.display === 'none' ? 'block' : 'none';
 });
 window.silhouetteCam = cam;
 const qs = new URLSearchParams(location.search);
+if (qs.get('imu') === 'sim') imu.simulate(true);
 if (qs.get('cam') === '1') startCam();
 
 // ?sim=skeleton: due persone finte con scheletro a 33 punti, senza webcam. Alimenta la STESSA onSilhouettes dei dati reali.
