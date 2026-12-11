@@ -408,9 +408,18 @@ addEventListener('wheel', (e) => {
 const seen = new Set();
 const hudUsers = document.getElementById('hud-users'), hudCounter = document.getElementById('hud-counter');
 const everSeen = new Set();
+const ignored = new Set();   // persone gia' presenti quando si azzera col tasto R: non contano
+let lastIds = [];
+function resetCounter() {
+  everSeen.clear();
+  for (const id of lastIds) ignored.add(id);
+  if (window.rockGrowth) window.rockGrowth.stats = { users: window.rockGrowth.stats.users, counter: 0 };
+  if (hudCounter) hudCounter.textContent = 0;
+}
 function updateStats(list) {
   let users = 0;
-  for (const s of list) { everSeen.add(s.id); if (!s.waiting) users++; }
+  lastIds = list.map((s) => s.id);
+  for (const s of list) { if (!ignored.has(s.id)) everSeen.add(s.id); if (!s.waiting) users++; }
   window.rockGrowth.stats = { users, counter: everSeen.size };
   if (hudUsers) hudUsers.textContent = users;
   if (hudCounter) hudCounter.textContent = everSeen.size;
@@ -425,7 +434,7 @@ window.rockGrowth = {
   advance(seconds) { for (let t = 0; t < seconds; t += 1 / 30) stepSim(1 / 30); },   // per test/anteprime
   reset: resetSim, params: P, sim, pools, camera, orbit, ndcToWorld, get total() { return total; },
 };
-addEventListener('keydown', (e) => { if (e.key === 'r') resetSim(); });
+addEventListener('keydown', (e) => { if (e.key === 'r') { resetSim(); resetCounter(); } });
 
 // ------------------------------------------------------------------ Silhouette Tracker (webcam -> MediaPipe)
 // Ogni persona inquadrata = uno SCHELETRO (33 punti di MediaPipe, specchiati, 0..1): ogni punto importante
